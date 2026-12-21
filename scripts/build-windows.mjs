@@ -64,7 +64,7 @@ try {
 
     await copyFile(join(nodeRoot, "node.exe"), join(runtimeRoot, "node.exe"));
     await copyFile(join(nodeRoot, "LICENSE"), join(runtimeRoot, "NODE-LICENSE"));
-    await copyFile(join(root, "LICENSE.md"), join(appRoot, "LICENSE.md"));
+    await copyFile(join(root, "LICENSE"), join(appRoot, "LICENSE"));
     await copyFile(join(root, "README.es.md"), join(appRoot, "LEEME.md"));
     await copyFile(join(root, "scripts", "windows", "launch.vbs"), join(payloadRoot, "launch.vbs"));
     await cp(join(root, "examples"), join(appRoot, "examples"), { recursive: true });

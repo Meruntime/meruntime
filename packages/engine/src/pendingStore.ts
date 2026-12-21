@@ -67,7 +67,7 @@ function readAll(): PendingRecord[] {
 }
 
 function writeAll(records: PendingRecord[]): void {
-    writeFileAtomic(getPendingPath(), JSON.stringify(records, null, 2));
+    writeFileAtomic(getPendingPath(), JSON.stringify(records, null, 2), 0o600);
 }
 
 /** Lectura-modificación-escritura exclusiva entre procesos; solo escribe si fn cambió algo. */

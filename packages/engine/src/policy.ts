@@ -40,11 +40,14 @@ export function evaluateCurrentPolicy(intent: Intent): Verdict {
 
 export function evaluateForApproval(intent: Intent, alreadySpentTodayEur = 0, currentMandate?: Mandate): Verdict {
     const mandate = currentMandate ?? loadCurrentMandate();
+    const iban = intent.params?.iban;
     const approvalMandate: Mandate = {
         ...mandate,
         quietHours: undefined,
-        // La persona aprobó este pago, incluido un beneficiario nuevo.
-        knownIbans: undefined,
+        // La persona aprobó este pago, incluido un beneficiario nuevo: solo
+        // ese IBAN concreto cuenta como conocido en la reevaluación. Omitir
+        // la lista ya no apaga el chequeo (ver evaluate.ts).
+        knownIbans: typeof iban === "string" ? [iban] : [],
         rules: mandate.rules.map((rule) => rule.effect === "confirm" ? { ...rule, effect: "allow" } : rule),
     };
     return evaluate(approvalMandate, intent, new Date(), alreadySpentTodayEur);

@@ -270,7 +270,7 @@ export async function submitRequest(input: SubmitInput, options: RuntimeOptions 
 
     type AdmissionResult =
         | { kind: "stored"; record: RequestRecord; isNew: true }
-        | { kind: "stored"; record: RequestTombstone; isNew: false }
+        | { kind: "stored"; record: StoredRequest; isNew: false }
         | { kind: "denied"; view: RequestView };
     let created: AdmissionResult;
     try {
@@ -389,7 +389,7 @@ export async function submitRequest(input: SubmitInput, options: RuntimeOptions 
     } catch (error) {
         if (!(error instanceof RuntimeError) || !["STORAGE_BUSY", "STORAGE_ERROR"].includes(error.code)) throw error;
         const rule = error.code === "STORAGE_BUSY" ? "storage.busy" : "storage.error";
-        const denied = preExecutionDeniedView({ intent, idempotencyKey, payloadHash, rule, code: error.code });
+        const denied = preExecutionDeniedView({ intent, idempotencyKey, payloadHash, rule, code: error.code === "STORAGE_BUSY" ? "STORAGE_BUSY" : "STORAGE_ERROR" });
         auditPreExecutionDenial(denied, intent);
         return denied;
     }
@@ -469,7 +469,7 @@ async function runExecution(requestId: string, intent: Intent, options: RuntimeO
         view = mutateRequests((records) => {
             const record = findRecord(records, requestId);
             // Si un lector ya la marcó UNKNOWN por inactividad, el estado terminal prevalece.
-            if (record.status !== "EXECUTING") return toView(record);
+            if (isRequestTombstone(record) || record.status !== "EXECUTING") return toView(record);
             transition(record, to, { actor: "adapter", reason });
             record.result = result;
             record.error = error;
@@ -503,11 +503,11 @@ export async function approveRequest(requestId: string, options: RuntimeOptions 
     const actor = options.actor ?? "user";
     const outcome = mutateRequests((records) => {
         const record = findRecord(records, requestId);
-        if (record.status === "PENDING" && isOverdue(record)) {
+        if (!isRequestTombstone(record) && record.status === "PENDING" && isOverdue(record)) {
             expireRecord(record);
             return { kind: "timeout" as const };
         }
-        if (record.status !== "PENDING") {
+        if (isRequestTombstone(record) || record.status !== "PENDING") {
             throw new RuntimeError("ALREADY_DECIDED", `Request ${requestId} is no longer pending (status=${record.status}).`, requestId, record.status);
         }
 
@@ -557,11 +557,11 @@ export async function approveRequest(requestId: string, options: RuntimeOptions 
 export function denyRequest(requestId: string, options: { actor?: string } = {}): RequestView {
     const outcome = mutateRequests((records) => {
         const record = findRecord(records, requestId);
-        if (record.status === "PENDING" && isOverdue(record)) {
+        if (!isRequestTombstone(record) && record.status === "PENDING" && isOverdue(record)) {
             expireRecord(record);
             return { timeout: true, view: toView(record) };
         }
-        if (record.status !== "PENDING") {
+        if (isRequestTombstone(record) || record.status !== "PENDING") {
             throw new RuntimeError("ALREADY_DECIDED", `Request ${requestId} is no longer pending (status=${record.status}).`, requestId, record.status);
         }
         denyRecord(record, options.actor ?? "user", "denied by user", "Denied by the user.");
@@ -624,14 +624,14 @@ export interface PendingDetail {
 export function describePending(): PendingDetail[] {
     return mutateRequests((records) => {
         sweepExpired(records);
-        return records.filter((r) => r.status === "PENDING" && r.expiresAt).map((r) => ({
+        return records.filter((r): r is RequestRecord & { expiresAt: string } => !isRequestTombstone(r) && r.status === "PENDING" && r.expiresAt !== null).map((r) => ({
             requestId: r.requestId,
             agent: r.agent,
             action: r.action,
             tool: r.intent.tool,
             rule: r.rule,
             createdAt: r.createdAt,
-            expiresAt: r.expiresAt as string,
+            expiresAt: r.expiresAt,
             amountEur: r.intent.amountEur,
             params: r.intent.params,
             method: r.method,

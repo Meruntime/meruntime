@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import packageMetadata from "../../../package.json";
+import packageMetadata from "../../../package.json" with { type: "json" };
 import { isGitHubUserIntent, isProtectedIntent } from "../../engine/src/adapter.js";
 import { RuntimeError } from "../../engine/src/errors.js";
 import { submitRequest, type RequestView } from "../../engine/src/requestRuntime.js";
@@ -64,7 +64,7 @@ server.registerTool(
             return { content: [{ type: "text", text: "MERUNTIME_ERROR INVALID_REQUEST url must be an absolute URL." }], isError: true };
         }
         try {
-            // YELLOW blocks until a human decides or the request expires; stdout belongs to the MCP protocol, the id goes to stderr.
+            // YELLOW bloquea hasta decisión humana o expiración; stdout es del protocolo MCP, el id va a stderr.
             const view = await submitRequest(
                 { intent, request: { method, url, body }, idempotencyKey: idempotency_key },
                 { onPending: (pending) => console.error(`MERUNTIME_PENDING ${pending.requestId} expires=${pending.expiresAt} (meruntime approve ${pending.requestId} | meruntime deny ${pending.requestId})`) },

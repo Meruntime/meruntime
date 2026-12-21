@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAuditLines, setAuditPathForTests } from "./audit.js";
 import { setAuthorizationPathForTests, getAuthorizationPath } from "./authorizationStore.js";
-import { approveAuthorization, authorizeCommand, denyAuthorization, getAuthorization, listPendingAuthorizations } from "./authorizationRuntime.js";
+import { approveAuthorization, authorizeCommand, authorizeCommandOnce, denyAuthorization, getAuthorization, listPendingAuthorizations } from "./authorizationRuntime.js";
 import { setKillPathForTests, writeKillSwitch } from "./kill.js";
 import { setMandatePathForTests } from "./policy.js";
 import { setRequestsPathForTests } from "./requestStore.js";
@@ -16,7 +16,7 @@ let dir: string;
 let oldSecrets: string | undefined;
 let oldHome: string | undefined;
 
-function setMandate(rules: Array<{ effect: "allow" | "confirm" | "deny"; action: string; tool?: string }>, extra: Record<string, unknown> = {}): void {
+function setMandate(rules: Array<{ effect: "allow" | "confirm" | "deny"; action: string; tool?: string; host?: string }>, extra: Record<string, unknown> = {}): void {
     writeFileSync(join(dir, "mandate.json"), JSON.stringify({
         version: "1", userId: "authorization-test", default: "deny", rules, ...extra,
     }), "utf-8");
@@ -186,4 +186,86 @@ test("terminal authorizations compact to 30-day tombstones without retaining the
     assert.equal(compacted[0].tombstone, true);
     assert.equal("command" in compacted[0], false);
     assert.equal(compacted[0].idempotencyKey, "compact-1");
+});
+test("single-use mode delivers each authorization once, keeps PENDING on retry and rotates terminal generations", () => {
+    const once = (command: string) => authorizeCommandOnce({ agentId: "github-copilot", toolName: "PowerShell", command, cwd: join(dir, "project"), keyPrefix: `copilot:s:${command}` });
+
+    const green = once("git status");
+    assert.equal(green.status, "CONSUMED");
+    assert.equal(green.verdict, "GREEN");
+    assert.equal(green.idempotencyKey, "copilot:s:git status#use-1");
+    const greenAgain = once("git status");
+    assert.equal(greenAgain.status, "CONSUMED");
+    assert.equal(greenAgain.idempotencyKey, "copilot:s:git status#use-2");
+
+    const pending = once("npm test");
+    assert.equal(pending.status, "PENDING");
+    assert.equal(once("npm test").requestId, pending.requestId);
+    approveAuthorization(pending.requestId, "test-approver");
+    const delivered = once("npm test");
+    assert.equal(delivered.requestId, pending.requestId);
+    assert.equal(delivered.status, "CONSUMED");
+    assert.equal(getAuthorization(pending.requestId)?.status, "CONSUMED");
+    assert.throws(() => approveAuthorization(pending.requestId), { code: "ALREADY_DECIDED" });
+    const next = once("npm test");
+    assert.equal(next.status, "PENDING");
+    assert.notEqual(next.requestId, pending.requestId);
+
+    denyAuthorization(next.requestId);
+    const afterDenial = once("npm test");
+    assert.equal(afterDenial.status, "PENDING");
+    assert.notEqual(afterDenial.requestId, next.requestId);
+    assert.ok(readAuditLines().some((entry) => entry.event === "transition"
+        && entry.decision === "consumed"
+        && entry.request_id === pending.requestId
+        && entry.from === "AUTHORIZED"
+        && entry.to === "CONSUMED"));
+    assert.equal(readAuditLines().some((entry) => entry.event === "execute"), false);
+});
+
+test("single-use mode consumes an unexpired approval from another session exactly once", () => {
+    const base = { agentId: "github-copilot", toolName: "PowerShell" as const, command: "npm test", cwd: join(dir, "project") };
+    const pending = authorizeCommandOnce({ ...base, keyPrefix: "copilot:session-one" });
+    assert.equal(pending.status, "PENDING");
+    approveAuthorization(pending.requestId, "test-approver");
+
+    const delivered = authorizeCommandOnce({ ...base, keyPrefix: "copilot:session-two" });
+    assert.equal(delivered.requestId, pending.requestId);
+    assert.equal(delivered.status, "CONSUMED");
+    assert.ok(readAuditLines().some((entry) => entry.event === "transition"
+        && entry.request_id === pending.requestId
+        && entry.from === "AUTHORIZED"
+        && entry.to === "CONSUMED"));
+
+    const replay = authorizeCommandOnce({ ...base, keyPrefix: "copilot:session-three" });
+    assert.equal(replay.status, "PENDING");
+    assert.notEqual(replay.requestId, pending.requestId);
+});
+
+test("single-use mode does not reuse an expired authorization from another session", () => {
+    const base = { agentId: "github-copilot", toolName: "PowerShell" as const, command: "npm test", cwd: join(dir, "project") };
+    const pending = authorizeCommandOnce({ ...base, keyPrefix: "copilot:expired-session" });
+    approveAuthorization(pending.requestId, "test-approver");
+
+    const path = getAuthorizationPath();
+    const records = JSON.parse(readFileSync(path, "utf-8")) as Array<{ requestId: string; expiresAt: string | null }>;
+    const stored = records.find((record) => record.requestId === pending.requestId);
+    assert.ok(stored);
+    stored.expiresAt = new Date(Date.now() - 1).toISOString();
+    writeFileSync(path, JSON.stringify(records), "utf-8");
+
+    const retried = authorizeCommandOnce({ ...base, keyPrefix: "copilot:new-session" });
+    assert.equal(retried.status, "PENDING");
+    assert.notEqual(retried.requestId, pending.requestId);
+});
+
+test("single-use mode re-evaluates a new generation after the mandate changes and rejects reserved keys", () => {
+    const base = { agentId: "github-copilot", toolName: "Bash" as const, command: "git status", cwd: join(dir, "project"), keyPrefix: "copilot:s:mandate" };
+    assert.equal(authorizeCommandOnce(base).status, "CONSUMED");
+    setMandate([{ effect: "deny", action: "read", tool: "terminal.command" }]);
+    const denied = authorizeCommandOnce(base);
+    assert.equal(denied.verdict, "RED");
+    assert.equal(denied.status, "DENIED");
+    assert.throws(() => authorizeCommandOnce({ ...base, keyPrefix: "bad#use-1" }), { code: "INVALID_REQUEST" });
+    assert.throws(() => authorizeCommand(input("git status", "x#use-1")), { code: "INVALID_REQUEST" });
 });

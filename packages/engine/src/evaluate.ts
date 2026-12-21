@@ -100,7 +100,9 @@ export function explainEvaluate(mandate: Mandate, intent: Intent, now: Date, alr
     }
     const allowRule = matchedRule(mandate, intent, host, "allow");
     if (allowRule) {
-        if (mandate.knownIbans !== undefined && intent.action === "pay" && !isKnownIban(mandate.knownIbans, intent.params?.iban)) {
+        // Sin lista de IBAN conocidos (ausente o vacía) ningún IBAN es
+        // conocido: omitir knownIbans no puede apagar esta protección.
+        if (intent.action === "pay" && !isKnownIban(mandate.knownIbans ?? [], intent.params?.iban)) {
             return { verdict: "YELLOW", reason: "IBAN desconocido → requiere aprobación", rule: "payees.unknownIban" };
         }
         return { verdict: "GREEN", reason: "Una regla coincidente permite la acción", rule: `rules[${allowRule.index}]` };

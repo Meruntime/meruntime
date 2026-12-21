@@ -2,6 +2,8 @@ import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setAuditPathForTests } from "../../engine/src/audit.js";
@@ -38,20 +40,20 @@ function hookEvent(toolName: "Bash" | "PowerShell", command: string, id: string)
     };
 }
 
-function runHook(event: unknown | string): Promise<{ code: number; stdout: string; stderr: string }> {
+function runHook(event: unknown | string, args: string[] = []): Promise<{ code: number; stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
-        const child: ChildProcess = spawn(process.execPath, ["--import", "tsx", CLI, "hook", "claude"], {
+        const child: ChildProcess = spawn(process.execPath, ["--import", "tsx", CLI, "hook", "claude", ...args], {
             cwd: ROOT,
             env: { ...process.env, MERUNTIME_HOME: dir, MERUNTIME_SECRETS: join(dir, "secrets.json") },
             stdio: ["pipe", "pipe", "pipe"],
         });
         let stdout = "";
         let stderr = "";
-        child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf-8"); });
-        child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf-8"); });
+        child.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf-8"); });
+        child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf-8"); });
         child.once("error", reject);
         child.once("exit", (code) => resolve({ code: code ?? 1, stdout, stderr }));
-        child.stdin.end(typeof event === "string" ? event : JSON.stringify(event));
+        child.stdin?.end(typeof event === "string" ? event : JSON.stringify(event));
     });
 }
 
@@ -169,4 +171,58 @@ test("token ausente, evento inválido y API no disponible producen deny con JSON
     assert.equal(permission, "deny");
     assert.equal(existsSync(marker), false);
     for (const result of [invalid, malformed, noToken, noServer]) assert.equal(result.stdout.trim().split("\n").length, 1);
+});
+
+test("hook Claude usa el mensaje de arranque para API caída o sin respuesta y conserva otros diagnósticos", async () => {
+    writeMandate([{ effect: "allow", action: "read", tool: "terminal.command" }]);
+    const unavailable = "Me Runtime no está en marcha o no responde. Ejecuta `meruntime serve` en otra terminal y vuelve a intentar la operación. Por seguridad, esta operación se ha denegado.";
+    const expectDeny = (result: { code: number; stdout: string; stderr: string }) => {
+        assert.equal(result.code, 0);
+        assert.equal(result.stdout.trim().split("\n").length, 1);
+        const output = JSON.parse(result.stdout).hookSpecificOutput;
+        assert.equal(output.hookEventName, "PreToolUse");
+        assert.equal(output.permissionDecision, "deny");
+        assert.equal(result.stderr, `meruntime hook claude: ${output.permissionDecisionReason}\n`);
+        return output.permissionDecisionReason as string;
+    };
+
+    writeFileSync(join(dir, "api-token"), "e4".repeat(32), "utf-8");
+    const badToken = expectDeny(await runHook(hookEvent("Bash", "git status", "tool-bad-token")));
+    assert.match(badToken, /rejected the authorization request \(HTTP_401\)/);
+    writeFileSync(join(dir, "api-token"), API_TOKEN, "utf-8");
+
+    const silent = createServer(() => { /* accepts the connection but never answers */ });
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    process.env.MERUNTIME_API_URL = `http://127.0.0.1:${(silent.address() as AddressInfo).port}`;
+    try {
+        assert.equal(expectDeny(await runHook(hookEvent("Bash", "git status", "tool-silent"))), unavailable);
+    } finally {
+        silent.closeAllConnections();
+        await new Promise<void>((resolve) => silent.close(() => resolve()));
+    }
+
+    process.env.MERUNTIME_API_URL = api!.url;
+    await api?.close();
+    api = undefined;
+    assert.equal(expectDeny(await runHook(hookEvent("Bash", "git status", "tool-refused"))), unavailable);
+    assert.equal(adapterCalls, 0);
+});
+
+test("hook claude --help y -h imprimen el uso y salen con 0; otros argumentos siguen denegando", async () => {
+    for (const flag of ["--help", "-h"]) {
+        const help = await runHook("", [flag]);
+        assert.equal(help.code, 0);
+        assert.equal(help.stderr, "");
+        assert.match(help.stdout, /^Usage: meruntime hook claude\n/);
+        assert.doesNotMatch(help.stdout, /permissionDecision/);
+    }
+    assert.equal(listPendingAuthorizations().length, 0);
+
+    for (const args of [["--bogus"], ["--help", "extra"]]) {
+        const other = await runHook(hookEvent("Bash", "git status", `tool-args-${args.join("-")}`), args);
+        assert.equal(other.code, 0);
+        const output = JSON.parse(other.stdout).hookSpecificOutput;
+        assert.equal(output.permissionDecision, "deny");
+        assert.equal(output.permissionDecisionReason, "Usage: meruntime hook claude");
+    }
 });

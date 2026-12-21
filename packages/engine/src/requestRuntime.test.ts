@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setAuditPathForTests } from "./audit.js";
@@ -79,7 +79,7 @@ test("un lock antiguo de un proceso vivo no se elimina y vence dentro del timeou
     writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: new Date(0).toISOString() }), "utf-8");
     const startedAt = Date.now();
     try {
-        assert.throws(() => withFileLock(lockPath, () => undefined), FileLockTimeoutError);
+        assert.throws(() => withFileLock(lockPath, () => undefined, 1_000), FileLockTimeoutError);
         assert.ok(Date.now() - startedAt >= 900);
         assert.equal(JSON.parse(readFileSync(lockPath, "utf-8")).pid, process.pid);
     } finally {
@@ -87,12 +87,58 @@ test("un lock antiguo de un proceso vivo no se elimina y vence dentro del timeou
     }
 });
 
+test("un lock liberado tras más de 1 s se adquiere (espera por defecto amplia, caso Windows/fsync)", async () => {
+    const lockPath = join(tmpdir(), `meruntime-slow-lock-${process.pid}-${Date.now()}`);
+    const readyPath = `${lockPath}.ready`;
+    const { pathToFileURL } = await import("node:url");
+    const fsAtomicUrl = pathToFileURL(join(import.meta.dirname, "fsAtomic.ts")).href;
+    // Rutas siempre vía JSON.stringify: incrustar la ruta cruda deformaba las
+    // barras invertidas de Windows (C:\Users\...Temp) como escapes del string
+    // y el hijo bloqueaba un archivo distinto; el padre esperaba en vano.
+    const script = `
+        const { writeFileSync } = await import("node:fs");
+        const { withFileLock } = await import(${JSON.stringify(fsAtomicUrl)});
+        withFileLock(${JSON.stringify(lockPath)}, () => {
+            writeFileSync(${JSON.stringify(readyPath)}, "ready", "utf-8");
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);
+        });
+    `;
+    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script],
+        { stdio: ["ignore", "ignore", "pipe"] });
+    let childStderr = "";
+    child.stderr.setEncoding("utf-8");
+    child.stderr.on("data", (chunk: string) => { childStderr += chunk; });
+    let childExit: number | null | undefined;
+    child.on("exit", (code) => { childExit = code; });
+    try {
+        // Sincronización por señal, no por reloj: el hijo avisa ya dentro del
+        // lock y lo retiene 2,5 s desde ese aviso, así el arranque lento en
+        // Windows/Defender no consume el margen que se quiere probar.
+        const deadline = Date.now() + 30_000;
+        while (!existsSync(readyPath) && childExit === undefined && Date.now() < deadline) await sleep(10);
+        assert.ok(existsSync(readyPath),
+            `el hijo adquirió el lock (exit=${childExit}, stderr=${childStderr.trim() || "vacío"})`);
+        const startedAt = Date.now();
+        withFileLock(lockPath, () => undefined);
+        assert.ok(Date.now() - startedAt >= 1_000, "esperó más allá del antiguo timeout de 1 s");
+    } finally {
+        child.kill();
+        rmSync(lockPath, { force: true });
+        rmSync(readyPath, { force: true });
+    }
+});
+
 test("timeout de lock antes de ejecutar devuelve RED storage.busy", async () => {
     const lockPath = join(dir, "requests.json.lock");
     writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }), "utf-8");
     const { state, adapter } = countingAdapter();
-
-    const result = await submitRequest({ intent, idempotencyKey: "storage-busy" }, { adapter });
+    process.env.MERUNTIME_LOCK_WAIT_MS = "1000";
+    let result;
+    try {
+        result = await submitRequest({ intent, idempotencyKey: "storage-busy" }, { adapter });
+    } finally {
+        delete process.env.MERUNTIME_LOCK_WAIT_MS;
+    }
 
     assert.equal(result.status, "DENIED");
     assert.equal(result.verdict, "RED");
@@ -279,6 +325,7 @@ test("importes con más de dos decimales se deniegan sin ejecutar ni crear pendi
         userId: "demo",
         default: "deny",
         ceilings: { perTxEur: 100, dailySpendEur: 100 },
+        knownIbans: ["ES00 DEMO 0000 0000 0000 0001"],
         rules: [{ effect: "allow", action: "pay", tool: "payment.transfer" }],
     });
     const { state, adapter } = countingAdapter();
@@ -390,6 +437,7 @@ test("dailySpendEur acumula pagos ejecutados y compara en céntimos", async () =
         userId: "demo",
         default: "deny",
         ceilings: { perTxEur: 100, dailySpendEur: 100 },
+        knownIbans: ["ES00 DEMO 0000 0000 0000 0001"],
         rules: [{ effect: "allow", action: "pay", tool: "payment.transfer" }],
     });
     const { state, adapter } = countingAdapter();
@@ -404,6 +452,7 @@ test("dailySpendEur acumula pagos ejecutados y compara en céntimos", async () =
 
     const first = await submitRequest({ intent: payment(60), idempotencyKey: "daily-60" }, { adapter });
     const firstRecord = readRequests().find((record) => record.requestId === first.requestId)!;
+    assert.ok(!isRequestTombstone(firstRecord));
     assert.equal(firstRecord.dailySpendTimezone, "UTC");
     assert.match(firstRecord.dailySpendDay!, /^\d{4}-\d{2}-\d{2}$/);
     const second = await submitRequest({ intent: payment(40), idempotencyKey: "daily-40" }, { adapter });
@@ -422,6 +471,7 @@ test("dailySpendEur reserva pagos en curso frente a solicitudes concurrentes", a
         userId: "demo",
         default: "deny",
         ceilings: { perTxEur: 100, dailySpendEur: 100 },
+        knownIbans: ["ES00 DEMO 0000 0000 0000 0001"],
         rules: [{ effect: "allow", action: "pay", tool: "payment.transfer" }],
     });
     const { state, adapter } = countingAdapter(async () => {
@@ -650,4 +700,25 @@ test("audit.jsonl registra cada transición con hash de parámetros y sin secret
     }
     assert.equal(text.includes(SECRET_URL_TOKEN), false);
     assert.equal(readFileSync(join(dir, "requests.json"), "utf-8").includes(SECRET_URL_TOKEN), false);
+});
+
+test("si la auditoría no se puede escribir, un GREEN no ejecuta (fail-closed)", async () => {
+    const blocker = join(dir, "blocker");
+    writeFileSync(blocker, "no soy un directorio", "utf-8");
+    setAuditPathForTests(join(blocker, "audit.jsonl"));
+    const { state, adapter } = countingAdapter();
+    try {
+        await assert.rejects(submitRequest({ intent, idempotencyKey: "audit-fail" }, { adapter }));
+        assert.equal(state.calls, 0);
+    } finally {
+        setAuditPathForTests(join(dir, "audit.jsonl"));
+    }
+});
+
+test("requests.json queda con permisos 0600 (POSIX)", { skip: process.platform === "win32" }, async () => {
+    const { adapter } = countingAdapter();
+    const view = await submitRequest({ intent, idempotencyKey: "perms" }, { adapter });
+    assert.equal(view.status, "EXECUTED");
+    assert.equal(statSync(join(dir, "requests.json")).mode & 0o777, 0o600);
+    assert.equal(statSync(join(dir, "audit.jsonl")).mode & 0o777, 0o600);
 });

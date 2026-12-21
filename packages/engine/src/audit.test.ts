@@ -1,9 +1,10 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendAudit, readAuditLines, setAuditPathForTests } from "./audit.js";
+import { appendAudit, appendAuditBatch, readAuditLines, setAuditPathForTests } from "./audit.js";
+import { writeFileAtomic } from "./fsAtomic.js";
 import { evaluate } from "./evaluate.js";
 import { approvePending } from "./adapter.js";
 import { setKillPathForTests, writeKillSwitch } from "./kill.js";
@@ -155,4 +156,50 @@ test("deny añade evento denied", () => {
     assert.equal(lines.length, 1);
     assert.equal(lines[0].event, "deny");
     assert.equal(lines[0].decision, "denied");
+});
+
+test("appendAudit propaga el error si no puede escribir (fail-closed, sin tragarlo)", () => {
+    const blocker = join(tmpDir, "blocker");
+    writeFileSync(blocker, "no soy un directorio", "utf-8");
+    setAuditPathForTests(join(blocker, "audit.jsonl"));
+    try {
+        assert.throws(() => appendAudit({
+            event: "request", request_id: null, agent: "a", action: "write", decision: "GREEN", reason: "x",
+        }));
+    } finally {
+        setAuditPathForTests(auditPath);
+    }
+});
+
+test("readAuditLines salta líneas corruptas y conserva las legibles", () => {
+    appendAudit({ event: "request", request_id: "mr_1", agent: "a", action: "read", decision: "GREEN", reason: "ok" });
+    appendFileSync(auditPath, "esto no es json{{{\n123\n", "utf-8");
+    appendAudit({ event: "request", request_id: "mr_2", agent: "a", action: "read", decision: "RED", reason: "ok" });
+    const lines = readAuditLines();
+    assert.deepEqual(lines.map((l) => l.request_id), ["mr_1", "mr_2"]);
+});
+
+test("audit.jsonl y la escritura atómica quedan 0600 y el directorio nuevo 0700 (POSIX)", { skip: process.platform === "win32" }, () => {
+    appendAudit({ event: "request", request_id: null, agent: "a", action: "read", decision: "GREEN", reason: "ok" });
+    assert.equal(statSync(auditPath).mode & 0o777, 0o600);
+    const stateDir = join(tmpDir, "estado-nuevo");
+    writeFileAtomic(join(stateDir, "requests.json"), "[]", 0o600);
+    assert.equal(statSync(join(stateDir, "requests.json")).mode & 0o777, 0o600);
+    assert.equal(statSync(stateDir).mode & 0o777, 0o700);
+});
+
+test("appendAuditBatch escribe varias líneas en una sola operación y conserva el orden", () => {
+    appendAuditBatch([
+        { event: "transition", request_id: "mr_b1", agent: "a", action: "write", decision: "EVALUATING", reason: "ok", from: "RECEIVED", to: "EVALUATING" },
+        { event: "transition", request_id: "mr_b1", agent: "a", action: "write", decision: "PENDING", reason: "ok", from: "EVALUATING", to: "PENDING" },
+        { event: "request", request_id: "mr_b2", agent: "a", action: "read", decision: "GREEN", reason: "ok" },
+    ]);
+    const lines = readAuditLines();
+    assert.deepEqual(lines.map((l) => [l.request_id, l.decision]), [
+        ["mr_b1", "EVALUATING"],
+        ["mr_b1", "PENDING"],
+        ["mr_b2", "GREEN"],
+    ]);
+    appendAuditBatch([]);
+    assert.equal(readAuditLines().length, 3);
 });

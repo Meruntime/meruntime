@@ -1,35 +1,21 @@
 # Me Runtime
 
-**Your agent can ask; you decide what runs.**
+> Source available under FSL-1.1-MIT (Functional Source License). Each version also becomes available under MIT two years after its release. See [LICENSE](./LICENSE).
 
-> Free beta 0.0.5 · source-available under [FSL-1.1-MIT](LICENSE.md) (not OSI open source) · Español: [README.es.md](./README.es.md)
+> Español: [README.es.md](./README.es.md)
 
-Me Runtime is a local gatekeeper for AI agent actions, written in Node/TypeScript. Every action your agent requests through it is checked against deterministic rules evaluated on your machine, with no LLM judging the action:
+Me Runtime is a local gatekeeper that sits between an AI agent and the things it can do, and decides GREEN (run), YELLOW (ask a human) or RED (block) with deterministic code, not with an LLM.
 
-- 🟢 **GREEN**: executes
-- 🟡 **YELLOW**: waits for your approval (`meruntime approve` / `meruntime deny`)
-- 🔴 **RED**: blocked
+## Version 0.0.6
 
-It includes a kill switch, per-transaction and daily spend limits, quiet hours, idempotency (a request executes at most once) and an audit log. The MCP interface never returns credentials to the agent (see [Security](#security-where-the-secrets-live) for the limits of that). You can connect it as an MCP stdio server (VS Code/Copilot, Claude, Cursor), use the CLI or the local console (`meruntime ui`), or turn on the optional local HTTP API (`meruntime serve`, 127.0.0.1 only, token required).
-
-> Demo: Copilot fell for a phishing email and tried to pay €35 to an unknown IBAN.
-> Me Runtime held it YELLOW (`payees.unknownIban`) and it was denied with `meruntime deny`.
-
-## Beta status
-
-- Free beta **0.0.5** for Windows, macOS and Linux.
-- Downloads: https://meruntime.com/developers.html (Windows `.exe`, plus an npm `.tgz` for all platforms; it is not published on the npm registry).
-- The Windows installer is **not code-signed** yet, so SmartScreen will warn you.
-- Expect breaking changes before 1.0.
-- **Do not give your agent a terminal under the same operating-system user as Me Runtime.** An agent with a shell under your account can run `meruntime approve`, edit `mandate.json` or read `secrets.json`. Me Runtime only protects the actions that go through it (see [Security](#security-where-the-secrets-live)).
-
-## Version 0.0.5
-
-- Enforces the configured request rate limit and maximum number of pending YELLOW requests.
-- Times out while acquiring the request-store lock. If saving the outcome fails after execution, the request is marked `UNKNOWN` and is not retried automatically.
-- Compacts old terminal requests while retaining their idempotency records.
-- Includes a multiprocess load test for concurrent requests.
-- Adds a local HTTP API through `meruntime serve` and `meruntime token rotate`.
+- Security fixes in the terminal classifier: `find` with `-delete` or `-exec` is no longer classified as a read, and touching Me Runtime's own state files (`secrets.json`, `mandate.json`, the API token and friends) is never a GREEN read; it is denied by default.
+- A payment to an unknown IBAN now waits for human approval (YELLOW) even when the mandate omits the known-IBAN list. Omitting the list no longer silently disables that protection.
+- An HTTP `DELETE` request now counts as a `delete` action, so `denyActions: ["delete"]` blocks it.
+- Dependencies updated: `@modelcontextprotocol/sdk` 1.32.2 and Zod 4.
+- Real type-checking (`npm run typecheck`) across the whole tree.
+- Hardening: state files with strict permissions, idempotency that survives a power cut, and a fail-closed audit trail — if the audit log cannot be written, the action does not run without a trace.
+- Windows CI fixed and verified green twice in a row on Node 20 and 22.
+- Published on npm as `meruntime` (`npm i -g meruntime`).
 
 Me Runtime only protects actions that pass through it; it does not control actions performed through other tools or routes.
 
@@ -37,22 +23,43 @@ Me Runtime only protects actions that pass through it; it does not control actio
 
 - **Policy engine**: a *mandate* (`mandate.json`) with rules, host and action deny lists, per-transaction ceilings and a list of known IBANs. Default deny.
 - **MCP server** (`meruntime mcp`) with two tools: `http_request` and `payment_transfer`.
-- **Local HTTP API** (`meruntime serve`) for those same two tools, with the Node runtime as the only evaluator.
+- **Local HTTP API** (`meruntime serve`) for those same two tools, with the Node runtime as the only evaluator. The standard-library Python client is in `clients/python` and is not published on PyPI.
 - **Claude Code terminal hook** (`meruntime hook claude`) sends terminal commands to the authorization-only `POST /api/authorize` route before Claude runs them. The hook does not execute commands; see [the example mandate](./docs/claude-hooks.mandate.example.json).
+- **GitHub Copilot terminal hook** (`meruntime hook copilot`) for the Copilot harness in VS Code and Copilot CLI, using the same route, classifier and mandate. It does not execute commands either.
 - **Human approval**: a YELLOW call *blocks* until you run `meruntime approve <id>`, `meruntime deny <id>`, or the timeout expires (default 5 minutes). Approval re-evaluates the mandate and the kill switch before anything runs.
 - **Request state machine** with idempotency keys: each request executes at most once; an unanswered adapter ends in `UNKNOWN` and is never retried.
 - **Audit log** (`meruntime audit`) with every state transition, and a **kill switch** (`meruntime kill on`).
 
 ## What it does NOT do yet
 
-- The core has three execution adapters: **GitHub `GET /user`**, the **local test bank** (`fakebank`), and generic HTTP; the HTTP adapter executes requests only to hosts in the mandate's `allowHosts`. There is no real bank, email, shell-execution or file adapter. The Claude Code terminal hook authorizes a command but never executes or sandboxes it.
+- The core has three execution adapters: **GitHub `GET /user`**, the **local test bank** (`fakebank`), and generic HTTP; the HTTP adapter executes requests only to hosts in the mandate's `allowHosts`. There is no real bank, email, shell-execution or file adapter. The Claude Code and Copilot terminal hooks authorize a command but never execute or sandbox it.
 - Generic `http_request` is executed by the core: redirects are not followed and only `http(s)` URLs are allowed. The response body (first 2,000 characters) is returned only to the call that executed it and is never stored, so a repeated call with the same `idempotency_key` gets the status but not the body. For an approved YELLOW request, the body goes to nobody, because the approver's process runs it.
 - `GET` requests are not deduplicated unless you pass an `idempotency_key`; writes are deduplicated by their payload.
 - `ceilings.dailySpendEur` limits accumulated spend per day in `timezone` (UTC by default). Executed payments and in-flight or uncertain outcomes count toward the limit; amounts are summed in cents and may have no more than two decimal places. When the first payment starts in a period, its bucket stays anchored to that timezone until its midnight; changing `timezone` does not reset the current limit.
 - No mobile app and no remote access: the desktop interface (`meruntime ui`) runs only on your computer. You can also approve from the CLI.
-- Me Runtime only protects actions that pass through its MCP server, CLI, local HTTP API or the configured Claude Code terminal hook. It cannot stop an agent from using other tools, network clients, direct shell access or routes it was given; users can disable or change hooks.
+- Me Runtime only protects actions that pass through its MCP server, CLI, local HTTP API or the configured Claude Code or Copilot terminal hooks. It cannot stop an agent from using other tools, network clients, direct shell access or routes it was given; users can disable or change hooks.
 - `MERUNTIME_MANDATE` can select another mandate file; `meruntime doctor` warns while this override is active.
-- No team roles/RBAC, certifications or SLA.
+- Licensed under FSL-1.1-MIT; see [LICENSE](./LICENSE). Packages up to 0.0.5 were distributed under the earlier evaluation license.
+
+## License
+
+The source code is public under the Functional Source License 1.1 with MIT future license (FSL-1.1-MIT). You may use, modify and redistribute it for any purpose other than a competing commercial use, as defined in [LICENSE](./LICENSE). Each version becomes available under the MIT license on the second anniversary of its release. FSL is not an OSI-approved open-source license. More at [meruntime.com](https://meruntime.com).
+
+## Quick start (two minutes)
+
+<!-- TODO(visual demo): add a screenshot or short GIF of a YELLOW approval in `meruntime ui` here. There is no reusable image in the repository yet, so none is shown rather than inventing one. -->
+
+With Node.js 20 or newer, from npm:
+
+```sh
+npm i -g meruntime
+meruntime init
+meruntime doctor
+meruntime connect vscode   # or: claude-desktop | cursor
+```
+
+Restart your MCP client, then open the local approval interface with `meruntime ui`. That is the whole setup: `init` creates your local policy in `~/.meruntime`, `doctor` verifies it, and `connect` registers Me Runtime with your agent. To see the traffic light work end to end, run the [IBAN demo](#iban-demo) below.
+
 
 ## Install
 
@@ -60,16 +67,16 @@ There are two installation options:
 
 ### Windows installer
 
-The installer includes its own Node.js runtime; you do not need to install Node.js first. Run `MeRuntime-Setup-<version>-win-x64.exe` for your Windows account. It installs under `%LOCALAPPDATA%\Programs\MeRuntime`, creates Start menu and desktop shortcuts, and opens the local UI. On first launch, the UI guides you through creating a policy and connecting an MCP client. The installer does not add the CLI to `PATH`; use the `.tgz` option below if you need CLI commands.
+The installer includes its own Node.js runtime; you do not need to install Node.js first. Run `MeRuntime-Setup-<version>-win-x64.exe` for your Windows account. It installs under `%LOCALAPPDATA%\Programs\MeRuntime`, creates Start menu and desktop shortcuts, and opens the local UI. On first launch, the UI guides you through creating a policy and connecting an MCP client. The installer does not add the CLI to `PATH`; use the npm package below if you need CLI commands.
 
 The beta installer is not digitally signed, so Windows may show a warning before it runs. Verify its SHA-256 against the value supplied with the download. Updating with a newer installer replaces the app files; your policy and audit data under `%USERPROFILE%\.meruntime` are separate and are not overwritten.
 
-### `.tgz` package
+### npm package
 
-Requires Node.js 20 or newer and works on Windows, macOS and Linux. Install the file you received and configure your local policy and MCP client:
+Requires Node.js 20 or newer and works on Windows, macOS and Linux. Install it from npm and configure your local policy and MCP client (an offline `.tgz` is also available in GitHub Releases):
 
 ```sh
-npm i -g <file>.tgz
+npm i -g meruntime
 meruntime init
 meruntime doctor
 meruntime connect vscode
@@ -90,7 +97,7 @@ meruntime fakebank
 meruntime demo iban
 ```
 
-The demo prints in English by default; use `--lang es` (or set `MERUNTIME_LANG=es`) for Spanish output. Use `meruntime demo iban --manual` to deny the pending request yourself in a third terminal with `meruntime deny <requestId>`. The demo does not read or act on real email and does not connect to a real bank. Me Runtime only protects actions routed through its MCP server, CLI or local HTTP API; it cannot stop an agent from using other tools it has been given.
+The demo prints in English by default; use `meruntime demo iban --lang es` (or set `MERUNTIME_LANG=es`) for Spanish output, and `--lang en` to force English. Use `meruntime demo iban --manual` to deny the pending request yourself in a third terminal with `meruntime deny <requestId>`. The demo does not read or act on real email and does not connect to a real bank. Me Runtime only protects actions routed through its MCP server, CLI or local HTTP API; it cannot stop an agent from using other tools it has been given.
 
 ## Desktop interface
 
@@ -115,6 +122,24 @@ Every API request requires `x-meruntime-token`. On first start, the service crea
 `POST /api/check` requires an `idempotency_key` for every request, including GET requests. Reuse the same key if a connection fails and the outcome is uncertain. A YELLOW response is `202` with a `request_id`; poll `GET /api/requests/<request_id>`. RED decisions are returned as decisions, not transport errors. A `FAILED` or `UNKNOWN` execution is reported as `UNKNOWN`, never as GREEN. Authentication and malformed-request errors are HTTP 4xx responses without a verdict and must be treated as failures.
 
 `POST /api/authorize` accepts `{ "agent_id", "tool_name", "command", "cwd", "idempotency_key" }` for Claude Code `Bash` or `PowerShell` calls. GREEN returns `AUTHORIZED`; YELLOW returns `202` and stays blocked while the hook polls every second for approval until `approvalTimeoutMs`; RED and expiry deny. HTTP 4xx errors have no verdict and must be treated as failures. Human approval re-evaluates the current mandate and only authorizes the described command; CLI/UI approval never executes it. Authorizations use a separate locked store, share rate and pending limits with `/api/check`, and retain terminal idempotency tombstones for 30 days.
+
+With `"single_use": true` (used by `meruntime hook copilot`), `idempotency_key` is a retryable prefix: a PENDING authorization is returned unchanged, an approved one is delivered exactly once with `status: "CONSUMED"` and `verdict: "GREEN"` (only that response allows the command), and after a terminal state (consumed, denied or expired) the next attempt creates a new request and re-evaluates the mandate. Regular keys cannot contain `#use-`.
+
+The repository includes a thin Python 3.10+ client using only the standard library. It does not evaluate policy or execute actions; it calls this API. From the repository root, make `clients/python` importable (for example with `PYTHONPATH=clients/python`) and use:
+
+```python
+from meruntime_client import MeRuntimeClient
+
+client = MeRuntimeClient()
+decision = client.check_http(
+  "GET",
+  "https://api.github.com/user",
+  idempotency_key="profile-read-1",
+)
+print(decision.verdict, decision.status)
+```
+
+To wait for a YELLOW request, call `client.wait_request(decision.request_id)`. A client-side wait timeout does not cancel the request; query the same ID later. The Python client is available as source code in this repository and is not published on PyPI.
 
 Me Runtime only protects actions that pass through its MCP server, CLI, local HTTP API or the configured Claude Code terminal hook. It does not intercept other tools, direct network calls or actions performed outside those paths.
 
@@ -168,11 +193,39 @@ Windows `.claude/settings.json`:
 }
 ```
 
-Start `meruntime serve` before using the hook. The hook reads only the approved event fields from stdin; stdout is reserved for Claude's decision JSON, and diagnostics go to stderr.
+Start `meruntime serve` before using the hook. If the hook cannot connect to the local API or the API does not respond in time, it denies the command with a Spanish message telling you to start `meruntime serve`; other errors keep their own diagnostic. The hook reads only the approved event fields from stdin; stdout is reserved for Claude's decision JSON, and diagnostics go to stderr.
 
 The example mandate is [docs/claude-hooks.mandate.example.json](./docs/claude-hooks.mandate.example.json). Without a valid mandate, evaluation is RED by default. The classifier is conservative but incomplete: unknown commands are `exec`; compound commands inherit the riskiest segment; redirections are `write`; command substitution, backticks, expression evaluation and script execution are never `read`. Allowing `exec` permits any command classified as `exec`, not one specific command.
 
-Cursor, Copilot, file tools and tools outside Claude Code's configured terminal hook are not covered. For a future Copilot integration, a host-enforced pre-tool hook timeout can fail open even when the command hook denies errors; that integration cannot promise fail-closed behavior for that host timeout. Users can disable or edit hooks, and a classifier cannot understand every shell construct. Me Runtime records an authorization decision; it does not execute or sandbox the command.
+Cursor, file tools and tools outside the configured terminal hooks are not covered. Users can disable or edit hooks, and a classifier cannot understand every shell construct. Me Runtime records an authorization decision; it does not execute or sandbox the command.
+
+## GitHub Copilot terminal hook
+
+`meruntime hook copilot` covers the `preToolUse` event of the **Copilot** harness (in VS Code, **Session Target → Copilot**; also Copilot CLI) for the `bash` and `powershell` terminal tools. It uses the same `POST /api/authorize` route, classifier and mandate as the Claude Code hook, with `agent_id: "github-copilot"`. Other tools (`view`, `edit`, `create`, `apply_patch`…) get `{}`, meaning no decision: they keep VS Code's normal permission flow. VS Code hooks are in Preview; see [Configure agent hooks](https://code.visualstudio.com/docs/agent-customization/hooks) and the [Copilot hooks reference](https://docs.github.com/en/copilot/reference/hooks-reference).
+
+Copilot treats a command hook **timeout** as fail-open: the tool continues through the normal permission flow. This hook therefore does not wait for the 5-minute approval window. For YELLOW it waits at most 15 seconds (`MERUNTIME_HOOK_WAIT_MS`, 0 to 15000) and, if you have not approved yet, denies with an `aprobación pendiente mr_…` message (in Spanish) for the agent. Approve it in `meruntime ui` or with `meruntime approve mr_…` and ask the agent to retry **exactly** the same command: in the same session, the same command and `cwd` reuse the request and, once approved, it is allowed exactly once. The hook always finishes in under 20 seconds; configure `timeoutSec: 30`. Errors, unexpected output and an unavailable API deny. If the local API refuses the connection or does not respond in time, the denial reason is a Spanish message telling you to start `meruntime serve` and retry.
+
+User file `%USERPROFILE%\.copilot\hooks\meruntime.json` (or `~/.copilot/hooks/meruntime.json`):
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "meruntime hook copilot",
+        "powershell": "meruntime.cmd hook copilot",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}
+```
+
+Use the camelCase `preToolUse` event name; the `PreToolUse` alias sends a different payload and the hook denies it. On Windows the hook calls `meruntime.cmd` so it does not depend on PowerShell's script execution policy. Copilot also reads the repository's `.claude/settings.json`: do not configure `meruntime hook claude` there if you use Copilot in that repository, because Copilot sends no `tool_use_id` and that hook would deny every command.
+
+Limitations: if VS Code hits the hook timeout, or the user disables or edits the hook, the command follows the normal permission flow. `write_bash`/`write_powershell` (input to an already running process) and file tools, including deletion through `apply_patch`, do not go through Me Runtime.
 
 ## Editing your mandate
 
@@ -210,24 +263,3 @@ Rule effects are `allow` (GREEN), `confirm` (YELLOW) and `deny` (RED). The first
 - **Known limitation:** an agent with terminal access under the same account can run `meruntime approve`, edit `mandate.json`, or read the HMAC key. Do not grant the agent terminal access; for stronger separation, run the agent and Me Runtime under different operating-system accounts. A broker running under a separate identity is not included in this release.
 - Limits: any process running as your user can read these files, and an agent that also has a shell or file tool could read them too. Me Runtime protects the tools that go through it, not the whole machine.
 - While a YELLOW `http_request` waits for approval, its original URL and body (which may carry credentials the agent put there) are kept in `requests.json`, signed with the HMAC key, and deleted as soon as the request ends. Everything else stored or logged is redacted.
-
-## License
-
-Me Runtime is **source-available** under the [Functional Source License, Version 1.1, MIT Future License (FSL-1.1-MIT)](LICENSE.md).
-
-In plain terms:
-- ✅ Use it for free, including inside your company; study it, modify it, fork it and send improvements.
-- ❌ Don't use it to offer a commercial product or service that competes with Me Runtime.
-- ⏳ Each release becomes available under the **MIT** license two years after it is published.
-
-This is not an OSI-approved open source license. The license grants no rights to the "Me Runtime" name or logo.
-Full terms: [LICENSE.md](LICENSE.md) · About FSL: https://fsl.software/
-
-## Feedback
-
-This is an early beta, and honest feedback, especially about what breaks, is the most useful thing you can give.
-- Bugs and ideas: GitHub Issues on this repository
-- Become a tester: https://meruntime.com/es/
-- Email: contact@meruntime.com
-- Security issues: please email contact@meruntime.com instead of opening a public issue (see [SECURITY.md](SECURITY.md)).
-- Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md) (a CLA is required).

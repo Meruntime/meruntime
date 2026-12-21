@@ -352,11 +352,11 @@ function auditEventLabel(event) {
 }
 
 function statusLabel(status) {
-  return ({ RECEIVED:"Recibida", EVALUATING:"Evaluando", PENDING:"Pendiente", APPROVED:"Aprobada", DENIED:"Denegada", EXPIRED:"Caducada", EXECUTING:"En ejecución", EXECUTED:"Ejecutada", FAILED:"Fallida", UNKNOWN:"Desconocida" })[status] || status;
+  return ({ RECEIVED:"Recibida", EVALUATING:"Evaluando", PENDING:"Pendiente", APPROVED:"Aprobada", AUTHORIZED:"Autorizada", CONSUMED:"Consumida", DENIED:"Denegada", EXPIRED:"Caducada", EXECUTING:"En ejecución", EXECUTED:"Ejecutada", FAILED:"Fallida", UNKNOWN:"Desconocida" })[status] || status || "-";
 }
 
 function verdictLabel(value) {
-  return ({ GREEN:"Permitido · GREEN", YELLOW:"Requiere aprobación · YELLOW", RED:"Bloqueado · RED", approved:"Aprobada", denied:"Denegada", blocked:"Bloqueada", invalidated:"Invalidada", expired:"Caducada", "kill-on":"Kill Switch activado", "kill-off":"Kill Switch desactivado" })[value] || statusLabel(value);
+  return ({ GREEN:"Permitido · GREEN", YELLOW:"Requiere aprobación · YELLOW", RED:"Bloqueado · RED", approved:"Aprobada", denied:"Denegada", blocked:"Bloqueada", invalidated:"Invalidada", expired:"Caducada", consumed:"Consumida", "kill-on":"Kill Switch activado", "kill-off":"Kill Switch desactivado" })[value] || statusLabel(value);
 }
 
 function actionLabel(action) {
@@ -368,7 +368,8 @@ function renderAuditInto(box, entries) {
   if (entries.length === 0) { box.append(el("div", { class: "empty" }, T.noEvents)); return; }
   const head = el("tr", {}, ...[T.time, T.eventType, T.agentAction, T.verdictState, T.rule, T.request].map((h) => el("th", {}, h)));
   const rows = entries.map((e) => {
-    const result = e.from && e.to ? statusLabel(e.from) + " → " + statusLabel(e.to) : verdictLabel(e.decision);
+    const hasTransition = typeof e.from === "string" && e.from !== "" && typeof e.to === "string" && e.to !== "";
+    const result = hasTransition ? statusLabel(e.from) + " → " + statusLabel(e.to) : verdictLabel(e.decision);
     const badge = e.decision === "GREEN" || e.decision === "YELLOW" || e.decision === "RED"
       ? el("span", { class: "verdict " + e.decision }, verdictLabel(e.decision))
       : el("span", {}, result);
@@ -655,7 +656,7 @@ export function renderPage(nonce: string, version: string): string {
       </svg>
       <strong>Me Runtime</strong>
     </div>
-    <div class="beta">Beta · licencia FSL-1.1-MIT</div>
+    <div class="beta">Código disponible bajo FSL-1.1-MIT</div>
     <div id="local-address" class="local-address"></div>
     <div id="top-version" class="top-version">v${version}</div>
   </header>

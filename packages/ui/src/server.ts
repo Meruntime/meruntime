@@ -3,7 +3,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
-import packageMetadata from "../../../package.json";
+import packageMetadata from "../../../package.json" with { type: "json" };
 import { readAuditLines } from "../../engine/src/audit.js";
 import { approveAuthorization, denyAuthorization, getAuthorization, listPendingAuthorizations } from "../../engine/src/authorizationRuntime.js";
 import { RuntimeError } from "../../engine/src/errors.js";
@@ -84,7 +84,7 @@ function buildStatus() {
         killOn,
         version: packageMetadata.version,
         dataDirectory: report.stateDir,
-        defaultDeny: report.mandate?.default !== "allow",
+        defaultDeny: report.mandate === undefined || report.mandate.default === "deny",
         files: {
             audit: join(report.stateDir, "audit.jsonl"),
             requests: getRequestsPath(),
@@ -266,7 +266,7 @@ export async function startUiServer(options: { port?: number; token?: string } =
                     : url.pathname === "/api/approve"
                         ? await approveRequest(body.requestId, { actor: ACTOR })
                         : denyRequest(body.requestId, { actor: ACTOR });
-                return sendJson(response, 200, { requestId: view.requestId, status: view.status, error: view.error });
+                return sendJson(response, 200, { requestId: view.requestId, status: view.status, ...("error" in view ? { error: view.error } : {}) });
             }
             return sendError(response, 404, "INVALID_REQUEST", "Not found.");
         } catch (err) {

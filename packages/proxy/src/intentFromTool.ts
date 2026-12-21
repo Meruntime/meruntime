@@ -31,7 +31,10 @@ export function intentFromPayment(input: PaymentToolInput): Intent {
 
 export function intentFromHttp(input: HttpToolInput): Intent {
     const method = input.method.toUpperCase();
-    const action: ActionClass = method === "GET" || method === "HEAD" ? "read" : "write";
+    // DELETE es su propia clase ("delete"), no un "write" más: un mandato con
+    // denyActions: ["delete"] debe bloquearlo aunque permita escribir.
+    const action: ActionClass =
+        method === "GET" || method === "HEAD" ? "read" : method === "DELETE" ? "delete" : "write";
     const reversible = action === "read";
     const origin = new URL(input.url).origin;
 

@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import type { Intent, Verdict } from "../../schema/src/index.js";
-import { appendAudit } from "./audit.js";
+import { appendAuditBatch } from "./audit.js";
 import { RuntimeError, type ErrorShape } from "./errors.js";
 import { FileLockTimeoutError, withFileLock, writeFileAtomic } from "./fsAtomic.js";
 import { getPendingPath } from "./pendingStore.js";
@@ -144,7 +144,7 @@ export function mutateRequests<T>(fn: (records: StoredRequest[]) => T): T {
                 }
             }
             if (JSON.stringify(records) !== before) {
-                writeFileAtomic(getRequestsPath(), JSON.stringify(records, null, 2));
+                writeFileAtomic(getRequestsPath(), JSON.stringify(records, null, 2), 0o600);
                 for (const record of records) {
                     if (isRequestTombstone(record)) continue;
                     for (const entry of record.transitions.slice(counts.get(record.requestId) ?? 0)) {
@@ -162,21 +162,20 @@ export function mutateRequests<T>(fn: (records: StoredRequest[]) => T): T {
         throw new RuntimeError("STORAGE_ERROR", "Request store write failed; nothing was executed.");
     }
 
-    for (const { record, entry } of newTransitions) {
-        appendAudit({
-            event: "transition",
-            request_id: record.requestId,
-            agent: record.agent,
-            action: record.action,
-            decision: entry.to,
-            reason: entry.reason,
-            from: entry.from,
-            to: entry.to,
-            actor: entry.actor,
-            rule: record.rule,
-            params_hash: record.payloadHash,
-        });
-    }
+    // Un solo fsync para todas las transiciones de esta mutación.
+    appendAuditBatch(newTransitions.map(({ record, entry }) => ({
+        event: "transition" as const,
+        request_id: record.requestId,
+        agent: record.agent,
+        action: record.action,
+        decision: entry.to,
+        reason: entry.reason,
+        from: entry.from,
+        to: entry.to,
+        actor: entry.actor,
+        rule: record.rule,
+        params_hash: record.payloadHash,
+    })));
     if (!outcome.ok) throw outcome.error;
     return outcome.value;
 }

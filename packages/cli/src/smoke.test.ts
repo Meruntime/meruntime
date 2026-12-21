@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import packageMetadata from "../../../package.json";
+import packageMetadata from "../../../package.json" with { type: "json" };
 
 // Prueba de humo del paquete real: npm pack, instalación en un directorio limpio y HOME temporal.
 // Necesita red para instalar las dependencias (@modelcontextprotocol/sdk, zod).

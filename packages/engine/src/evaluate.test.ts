@@ -53,9 +53,15 @@ test("importes con más de dos decimales → RED antes de aplicar techos", () =>
     assert.equal(evaluate(paymentMandate, paymentIntent("ES00 DEMO 0000 0000 0000 0001", 49.99), new Date()), "GREEN");
 });
 
-test("sin knownIbans en el mandato la regla de IBAN no se aplica", () => {
+test("sin knownIbans en el mandato, un IBAN no listado es desconocido → YELLOW", () => {
+    // Omitir la lista no puede apagar la protección: ausente o vacía, ningún
+    // IBAN es conocido y todo pago permitido por regla pide aprobación.
     const { knownIbans: _omitted, ...withoutList } = paymentMandate;
-    assert.equal(evaluate(withoutList, paymentIntent("ES00 EVIL 0000 0000 0000 0666", 35), new Date()), "GREEN");
+    const omitted = explainEvaluate(withoutList, paymentIntent("ES00 EVIL 0000 0000 0000 0666", 35), new Date());
+    assert.equal(omitted.verdict, "YELLOW");
+    assert.equal(omitted.rule, "payees.unknownIban");
+    const emptyList = { ...paymentMandate, knownIbans: [] };
+    assert.equal(evaluate(emptyList, paymentIntent("ES00 DEMO 0000 0000 0000 0001", 35), new Date()), "YELLOW");
 });
 
 test("pago de 200 EUR con perTxEur 40 → RED", () => {

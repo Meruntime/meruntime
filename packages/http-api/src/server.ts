@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { RuntimeError } from "../../engine/src/errors.js";
 import { getRequestStatus, submitRequest, type Adapter, type RequestView } from "../../engine/src/requestRuntime.js";
-import { authorizeCommand, getAuthorization } from "../../engine/src/authorizationRuntime.js";
+import { authorizeCommand, authorizeCommandOnce, getAuthorization } from "../../engine/src/authorizationRuntime.js";
 import { intentFromHttp, intentFromPayment } from "../../proxy/src/intentFromTool.js";
 
 export const DEFAULT_HTTP_API_PORT = 4319;
@@ -166,12 +166,13 @@ function makeSubmission(body: Record<string, unknown>) {
 }
 
 function makeAuthorization(body: Record<string, unknown>) {
-    if (!onlyKeys(body, ["agent_id", "tool_name", "command", "cwd", "idempotency_key"])) {
+    if (!onlyKeys(body, ["agent_id", "tool_name", "command", "cwd", "idempotency_key", "single_use"])) {
         throw new RuntimeError("INVALID_REQUEST", "Unexpected field in terminal authorization.");
     }
     if (typeof body.agent_id !== "string" || typeof body.tool_name !== "string"
         || typeof body.command !== "string" || typeof body.cwd !== "string"
-        || typeof body.idempotency_key !== "string") {
+        || typeof body.idempotency_key !== "string"
+        || (body.single_use !== undefined && typeof body.single_use !== "boolean")) {
         throw new RuntimeError("INVALID_REQUEST", "Terminal authorization requires agent_id, tool_name, command, cwd and idempotency_key strings.");
     }
     if (body.tool_name !== "Bash" && body.tool_name !== "PowerShell") {
@@ -183,6 +184,7 @@ function makeAuthorization(body: Record<string, unknown>) {
         command: body.command,
         cwd: body.cwd,
         idempotencyKey: body.idempotency_key,
+        singleUse: body.single_use === true,
     } as const;
 }
 
@@ -284,7 +286,10 @@ export async function startHttpApiServer(options: HttpApiOptions): Promise<HttpA
         try {
             const body = await readJsonBody(request);
             if (url.pathname === "/api/authorize") {
-                const authorization = authorizeCommand(makeAuthorization(body));
+                const { singleUse, idempotencyKey, ...command } = makeAuthorization(body);
+                const authorization = singleUse
+                    ? authorizeCommandOnce({ ...command, keyPrefix: idempotencyKey })
+                    : authorizeCommand({ ...command, idempotencyKey });
                 sendJson(response, authorization.status === "PENDING" ? 202 : 200, {
                     verdict: authorization.verdict,
                     status: authorization.status,

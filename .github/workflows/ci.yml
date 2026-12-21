@@ -21,6 +21,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - run: npm run typecheck
       - run: npm test
       - run: npm pack
       - name: Build Windows installer
@@ -30,6 +31,6 @@ jobs:
         if: runner.os == 'Windows' && matrix.node == 20
         uses: actions/upload-artifact@v7
         with:
-          name: MeRuntime-Setup-0.0.5-win-x64
-          path: dist/windows/MeRuntime-Setup-0.0.5-win-x64.exe
+          name: MeRuntime-Setup-0.0.6-win-x64
+          path: dist/windows/MeRuntime-Setup-0.0.6-win-x64.exe
           if-no-files-found: error

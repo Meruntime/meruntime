@@ -1,9 +1,26 @@
 {
     "name": "meruntime",
-    "version": "0.0.5",
+    "version": "0.0.6",
     "description": "Local gatekeeper for AI agents: GREEN / YELLOW / RED decisions, human approval and an audit trail.",
-    "private": true,
-    "license": "FSL-1.1-MIT",
+    "license": "SEE LICENSE IN LICENSE",
+    "homepage": "https://meruntime.com/",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/Meruntime/meruntime.git"
+    },
+    "bugs": {
+        "url": "https://github.com/Meruntime/meruntime/issues"
+    },
+    "keywords": [
+        "ai-agents",
+        "agent-safety",
+        "human-approval",
+        "mcp",
+        "gatekeeper",
+        "audit-trail",
+        "idempotency",
+        "local-first"
+    ],
     "type": "module",
     "bin": {
         "meruntime": "dist/cli.js"
@@ -14,7 +31,7 @@
         "examples/emails/",
         "README.md",
         "README.es.md",
-        "LICENSE.md"
+        "LICENSE"
     ],
     "engines": {
         "node": ">=20"
@@ -22,7 +39,8 @@
     "scripts": {
         "build": "node scripts/build.mjs",
         "prepack": "node scripts/build.mjs",
-        "test": "node --import tsx --import ./scripts/test-setup.mjs --test packages/engine/src/evaluate.test.ts packages/engine/src/pending.test.ts packages/engine/src/kill.test.ts packages/engine/src/audit.test.ts packages/engine/src/protectedResource.test.ts packages/engine/src/bypass.test.ts packages/engine/src/approvalWait.test.ts packages/engine/src/requestRuntime.test.ts packages/engine/src/load.test.ts packages/engine/src/payment.test.ts packages/engine/src/httpAdapter.test.ts packages/engine/src/profiles.test.ts packages/engine/src/commandClassifier.test.ts packages/engine/src/authorizationRuntime.test.ts packages/cli/src/init.test.ts packages/cli/src/clients.test.ts packages/cli/src/pendingList.test.ts packages/cli/src/hook.test.ts packages/cli/src/serve.test.ts packages/ui/src/server.test.ts packages/http-api/src/server.test.ts packages/http-api/src/token.test.ts packages/web/src/entry.test.ts packages/cli/src/smoke.test.ts",
+        "test": "node --import tsx --import ./scripts/test-setup.mjs --test packages/engine/src/evaluate.test.ts packages/engine/src/pending.test.ts packages/engine/src/kill.test.ts packages/engine/src/audit.test.ts packages/engine/src/protectedResource.test.ts packages/engine/src/bypass.test.ts packages/engine/src/approvalWait.test.ts packages/engine/src/requestRuntime.test.ts packages/engine/src/load.test.ts packages/engine/src/payment.test.ts packages/engine/src/httpAdapter.test.ts packages/engine/src/profiles.test.ts packages/engine/src/commandClassifier.test.ts packages/engine/src/authorizationRuntime.test.ts packages/cli/src/init.test.ts packages/cli/src/clients.test.ts packages/cli/src/pendingList.test.ts packages/cli/src/audit.test.ts packages/cli/src/hook.test.ts packages/cli/src/hookCopilot.test.ts packages/cli/src/serve.test.ts packages/ui/src/server.test.ts packages/http-api/src/server.test.ts packages/http-api/src/token.test.ts packages/web/src/entry.test.ts packages/cli/src/smoke.test.ts packages/cli/src/demoLang.test.ts packages/proxy/src/intentFromTool.test.ts",
+        "typecheck": "tsc --noEmit",
         "build:windows": "node scripts/build-windows.mjs",
         "build:web": "esbuild packages/web/src/entry.ts --bundle --format=iife --platform=browser --target=es2020 --minify --outfile=dist/web/meruntime-eval.js",
         "eval": "tsx packages/cli/src/index.ts",
@@ -41,10 +59,11 @@
         "demo:iban": "tsx packages/cli/src/cli.ts demo iban"
     },
     "dependencies": {
-        "@modelcontextprotocol/sdk": "^1.12.0",
-        "zod": "^3.23.8"
+        "@modelcontextprotocol/sdk": "^1.32.0",
+        "zod": "^4.0.0"
     },
     "devDependencies": {
+        "@types/node": "^22.0.0",
         "esbuild": "^0.28.2",
         "tsx": "^4.19.0",
         "typescript": "^5.6.0"

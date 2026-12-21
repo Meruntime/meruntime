@@ -1,8 +1,8 @@
-import packageMetadata from "../../../package.json";
-import personalMandate from "../../../examples/mandates/personal.json";
-import deleteFileIntent from "../../../examples/intents/borrar-archivo.json";
-import githubReadIntent from "../../../examples/intents/lectura-github.json";
-import paymentIntent from "../../../examples/intents/pago-200.json";
+import packageMetadata from "../../../package.json" with { type: "json" };
+import personalMandate from "../../../examples/mandates/personal.json" with { type: "json" };
+import deleteFileIntent from "../../../examples/intents/borrar-archivo.json" with { type: "json" };
+import githubReadIntent from "../../../examples/intents/lectura-github.json" with { type: "json" };
+import paymentIntent from "../../../examples/intents/pago-200.json" with { type: "json" };
 import { explainEvaluate } from "../../engine/src/evaluate.js";
 import type { ActionClass, Decision, Effect, Intent, Mandate, Rule, Verdict } from "../../schema/src/index.js";
 

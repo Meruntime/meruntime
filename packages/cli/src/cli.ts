@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Entrada unificada: meruntime <comando>.
 
-import packageMetadata from "../../../package.json";
+import packageMetadata from "../../../package.json" with { type: "json" };
 import { runApprove } from "./approve.js";
 import { runAudit } from "./audit.js";
 import { runConnect } from "./connect.js";
@@ -9,6 +9,7 @@ import { runDeny } from "./deny.js";
 import { runDoctor } from "./doctor.js";
 import { runInit } from "./init.js";
 import { runHookClaude } from "./hook.js";
+import { runHookCopilot } from "./hookCopilot.js";
 import { runKill } from "./kill.js";
 import { runPending } from "./pendingList.js";
 import { runRequestStatus } from "./requestStatus.js";
@@ -29,6 +30,7 @@ Commands:
   doctor                    Check Node, mandate.json, secrets.json and kill.json
   mcp                       Start the MCP server on stdio
   hook claude               Gate Claude Code terminal commands through local Me Runtime
+  hook copilot              Gate GitHub Copilot (VS Code / CLI) terminal commands through local Me Runtime
   pending                   List requests waiting for approval
   approve <requestId>       Approve a pending request (re-evaluated, executed at most once)
   deny <requestId>          Deny a pending request
@@ -36,7 +38,7 @@ Commands:
   kill on|off|status        Emergency switch: while on, every request is denied
   audit [--last N]          Show the last audit events (default 20)
   fakebank                  Start the local test bank (127.0.0.1:4318)
-  demo iban                 Run the "email with a new IBAN" demo (needs fakebank; --manual to deny yourself; --lang en|es)
+  demo iban                 Run the "email with a new IBAN" demo (needs fakebank; --manual to deny yourself)
 
 Options:
   --version, -v             Print the version
@@ -68,7 +70,8 @@ async function main(argv: string[]): Promise<number | typeof KEEP_RUNNING> {
         case "connect": return runConnect(rest);
         case "hook":
             if (rest[0] === "claude") return runHookClaude(rest.slice(1));
-            console.error("Usage: meruntime hook claude");
+            if (rest[0] === "copilot") return runHookCopilot(rest.slice(1));
+            console.error("Usage: meruntime hook claude|copilot");
             return 1;
         case "token": return runToken(rest);
         case "serve": {
@@ -87,7 +90,7 @@ async function main(argv: string[]): Promise<number | typeof KEEP_RUNNING> {
             return KEEP_RUNNING;
         case "demo":
             if (rest[0] !== "iban") {
-                console.error("Usage: meruntime demo iban [--manual] [--lang en|es]");
+                console.error("Usage: meruntime demo iban [--manual]");
                 return 1;
             }
             await import("./demoIban.js");

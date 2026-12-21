@@ -1,10 +1,11 @@
 // Auditoría append-only: una línea JSON por evento en .meruntime/audit.jsonl.
 // Nunca se reescribe el archivo completo; solo se añade (o se crea si falta).
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MERUNTIME_DIR } from "./paths.js";
 import type { RequestStatus } from "./stateMachine.js";
+import { sleepSync } from "./fsAtomic.js";
 
 export type AuditEventKind = "request" | "approve" | "deny" | "invalidate" | "expire" | "kill-on" | "kill-off" | "execute" | "transition";
 export type AuditDecision =
@@ -17,8 +18,11 @@ export type AuditDecision =
     | "executed"
     | "invalidated"
     | "expired"
+    | "consumed"
     | "kill-on"
     | "kill-off";
+
+export type AuditTransitionStatus = RequestStatus | "AUTHORIZED" | "CONSUMED";
 
 export interface AuditEntry {
     at: string;
@@ -29,8 +33,8 @@ export interface AuditEntry {
     decision: AuditDecision | RequestStatus;
     reason: string;
     /** Solo en eventos "transition". */
-    from?: RequestStatus;
-    to?: RequestStatus;
+    from?: AuditTransitionStatus;
+    to?: AuditTransitionStatus;
     actor?: string;
     rule?: string | null;
     /** sha256 de los parámetros de la solicitud; nunca los parámetros. */
@@ -55,7 +59,7 @@ export function setAuditPathForTests(path: string | undefined): void {
     auditPathOverride = path;
 }
 
-export function appendAudit(entry: Omit<AuditEntry, "at">): void {
+function buildAuditLine(entry: Omit<AuditEntry, "at">): AuditEntry {
     const line: AuditEntry = {
         at: new Date().toISOString(),
         event: entry.event,
@@ -72,26 +76,70 @@ export function appendAudit(entry: Omit<AuditEntry, "at">): void {
     line.actor = entry.actor === undefined ? undefined : redactAuditText(entry.actor);
     line.rule = entry.rule;
     line.params_hash = entry.params_hash;
+    return line;
+}
+
+const TRANSIENT_OPEN = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+/**
+ * Añade varias líneas con un solo open/write/fsync. Las transiciones de una
+ * misma mutación comparten fsync: en Windows cada FlushFileBuffers dentro del
+ * lock de admisión costaba cientos de ms y provocaba timeouts de lock.
+ * Fail-closed: si la auditoría no se puede escribir, el error se propaga y
+ * la acción no se ejecuta/autoriza sin rastro. Solo se reintenta la apertura
+ * ante contención transitoria típica de Windows (Defender/lector concurrente);
+ * una vez escrito, un fallo de fsync se propaga sin reintentar para no duplicar.
+ */
+export function appendAuditBatch(entries: Array<Omit<AuditEntry, "at">>): void {
+    if (entries.length === 0) return;
+    const payload = entries.map((entry) => `${JSON.stringify(buildAuditLine(entry))}\n`).join("");
+    const path = getAuditPath();
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    let fd: number | undefined;
+    const deadline = Date.now() + 2_000;
+    for (let attempt = 0; ; attempt++) {
+        try {
+            fd = openSync(path, "a", 0o600);
+            break;
+        } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (Date.now() >= deadline || !code || !TRANSIENT_OPEN.has(code)) throw err;
+            sleepSync(Math.min(50, 5 * 2 ** attempt));
+        }
+    }
     try {
-        const path = getAuditPath();
-        const dir = dirname(path);
-        if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-        appendFileSync(path, `${JSON.stringify(line)}\n`, "utf-8");
-    } catch (err) {
-        // La auditoría nunca debe bloquear el semáforo: se registra el fallo y se continúa.
-        console.error("MERUNTIME_AUDIT_ERROR", err instanceof Error ? err.message : String(err));
+        writeSync(fd, payload, null, "utf-8");
+        fsyncSync(fd);
+    } finally {
+        closeSync(fd);
+    }
+    // Endurece un audit.jsonl preexistente con permisos laxos (best-effort).
+    // En Windows chmod solo toca el bit read-only: no aporta y suma syscalls.
+    if (process.platform !== "win32") {
+        try { chmodSync(path, 0o600); } catch { /* el rastro ya está escrito y fsyncado */ }
     }
 }
 
+export function appendAudit(entry: Omit<AuditEntry, "at">): void {
+    appendAuditBatch([entry]);
+}
+
 export function readAuditLines(limit?: number): AuditEntry[] {
+    let raw: string;
     try {
-        const raw = readFileSync(getAuditPath(), "utf-8");
-        const lines = raw
-            .split("\n")
-            .filter((l) => l.trim().length > 0)
-            .map((l) => JSON.parse(l) as AuditEntry);
-        return limit !== undefined ? lines.slice(-limit) : lines;
+        raw = readFileSync(getAuditPath(), "utf-8");
     } catch {
         return [];
     }
+    // Una línea corrupta (p. ej. escritura truncada por un corte) se salta:
+    // no debe hacer perder todo el historial legible.
+    const lines: AuditEntry[] = [];
+    for (const l of raw.split("\n")) {
+        if (l.trim().length === 0) continue;
+        try {
+            const parsed: unknown = JSON.parse(l);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) lines.push(parsed as AuditEntry);
+        } catch { /* línea corrupta: se ignora */ }
+    }
+    return limit !== undefined ? lines.slice(-limit) : lines;
 }

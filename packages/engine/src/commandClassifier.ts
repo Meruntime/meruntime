@@ -26,6 +26,11 @@ const SEND_COMMANDS = new Set([
 ]);
 const EXECUTABLES = new Set(["bash", "node", "node.exe", "powershell", "pwsh", "python", "python.exe", "python3", "sh"]);
 const SCRIPT_EXTENSIONS = /\.(?:bat|cmd|js|mjs|ps1|py|sh|ts)$/i;
+// Archivos de estado de Me Runtime: secretos, mandato, token y registros.
+// Tocarlos desde el terminal del agente nunca es una lectura inocente.
+const SENSITIVE_FILES = new Set([
+    "api-token", "authorizations.json", "kill.json", "mandate.json", "pending.json", "requests.json", "secrets.json",
+]);
 
 interface ParsedCommand {
     words: string[];
@@ -124,10 +129,50 @@ function normalizeWord(value: string): string {
     return value.replace(/^["']|["']$/g, "").toLowerCase();
 }
 
+function riskiest(a: ActionClass, b: ActionClass): ActionClass {
+    return RANK[b] > RANK[a] ? b : a;
+}
+
+/**
+ * find solo lee si no se le pide otra cosa: -delete borra, -exec/-execdir y
+ * -ok/-okdir ejecutan el subcomando que sigue (manda su clase, con suelo
+ * exec) y -fprint/-fprintf/-fls escriben el resultado en un archivo.
+ */
+function findAction(args: string[]): ActionClass {
+    let action: ActionClass = "read";
+    for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "-delete") {
+            action = riskiest(action, "delete");
+        } else if (["-exec", "-execdir", "-ok", "-okdir"].includes(arg)) {
+            const subcommand: string[] = [];
+            while (index + 1 < args.length && ![";", "+"].includes(args[index + 1])) {
+                subcommand.push(args[++index]);
+            }
+            index++; // salta el terminador ; o +
+            const subAction = subcommand.length ? classifyCommand(subcommand.join(" ")) : "exec";
+            action = riskiest(action, riskiest("exec", subAction));
+        } else if (["-fls", "-fprint", "-fprint0", "-fprintf"].includes(arg)) {
+            action = riskiest(action, "write");
+        }
+    }
+    return action;
+}
+
+/** ¿El segmento menciona el directorio de estado o un archivo sensible? */
+function referencesSensitivePath(words: string[]): boolean {
+    // Subcadena y no solo componentes de ruta: el parser trata la barra
+    // invertida como escape, así que una ruta Windows llega deformada
+    // (%USERPROFILE%\.meruntime\api-token pierde los separadores).
+    // El precio son falsos positivos conservadores, aceptables aquí.
+    return words.some((word) =>
+        word.includes(".meruntime") || [...SENSITIVE_FILES].some((file) => word.includes(file)));
+}
+
 function segmentAction(segment: ParsedCommand): ActionClass {
     const words = segment.words.map(normalizeWord);
     const commandIndex = words.findIndex((value) => value.length > 0 && !/^[a-z_][\w]*=.*/i.test(value));
-    const executable = commandIndex < 0 ? "" : words[commandIndex].replace(/^.*[\\/]/, "");
+    const executable = commandIndex < 0 ? "" : words[commandIndex].replace(/^.*[\\/]/, "").replace(/\.exe$/, "");
     const args = words.slice(commandIndex + 1);
     const flags = args.filter((word) => word.startsWith("-"));
     let action: ActionClass = "exec";
@@ -149,6 +194,14 @@ function segmentAction(segment: ParsedCommand): ActionClass {
     else if (words.some((word) => ["eval", "iex", "invoke-expression"].includes(word))) action = "exec";
     else if (EXECUTABLES.has(executable) && (flags.includes("-file") || args.some((arg) => SCRIPT_EXTENSIONS.test(arg)))) action = "exec";
     else if (SCRIPT_EXTENSIONS.test(executable) || executable.startsWith("./") || executable.startsWith("../")) action = "exec";
+    else if (executable === "find") action = findAction(args);
+    // git de lectura con --output escribe un archivo; --ext-diff ejecuta un programa externo.
+    else if (executable === "git" && ["status", "log", "diff", "show"].includes(args[0])
+        && args.some((arg) => arg === "--output" || arg.startsWith("--output="))) action = "write";
+    else if (executable === "git" && ["status", "log", "diff", "show"].includes(args[0])
+        && args.includes("--ext-diff")) action = "exec";
+    // rg --pre ejecuta un preprocesador por cada archivo que lee.
+    else if (executable === "rg" && flags.some((flag) => flag === "--pre" || flag.startsWith("--pre="))) action = "exec";
     else if (executable === "git" && ["status", "log", "diff", "show"].includes(args[0])) action = "read";
     else if (executable === "npm" && args[0] === "publish") action = "send";
     else if (executable === "docker" && args[0] === "push") action = "send";
@@ -157,6 +210,10 @@ function segmentAction(segment: ParsedCommand): ActionClass {
 
     if (segment.redirection && RANK[action] < RANK.write) action = "write";
     if (segment.dynamic && RANK[action] < RANK.exec) action = "exec";
+    // Leer, escribir o ejecutar sobre el estado de Me Runtime se clasifica
+    // grant: denegado por defecto, nunca verde. Borrar/enviar conserva su
+    // clase, que los mandatos ya deniegan o confirman.
+    if (referencesSensitivePath(words) && ["read", "write", "exec"].includes(action)) action = "grant";
     for (const nested of segment.nested) if (RANK[nested] > RANK[action]) action = nested;
     return action;
 }

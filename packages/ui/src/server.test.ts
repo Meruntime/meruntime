@@ -20,7 +20,7 @@ import { submitRequest } from "../../engine/src/requestRuntime.js";
 import { intentFromPayment } from "../../proxy/src/intentFromTool.js";
 import { startUiServer, type UiServer } from "./server.js";
 import { renderPage } from "./page.js";
-import packageMetadata from "../../../package.json";
+import packageMetadata from "../../../package.json" with { type: "json" };
 
 const BANK_TOKEN = "ui-test-bank-token";
 const NEW_IBAN = "ES00 EVIL 0000 0000 0000 0666";
@@ -278,7 +278,7 @@ test("F5 recupera el token solo en la sesion de la pestaña y un enlace nuevo lo
     const reloaded = pageHarness(fetch, { hash: "", storage });
     await reloaded.refresh();
     assert.equal(tokens.length, 8);
-    assert.ok(tokens.every((token) => token === "secret"));
+    assert.equal(tokens.every((token) => token === "secret"), true);
     const replacement = pageHarness(fetch, { hash: "#t=new-secret", storage });
     await replacement.refresh();
     assert.ok(tokens.slice(8).every((token) => token === "new-secret"));

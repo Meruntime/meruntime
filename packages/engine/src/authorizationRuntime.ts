@@ -56,6 +56,9 @@ function view(record: StoredAuthorization): AuthorizationView {
 
 function requestId(): string { return `mr_${randomBytes(6).toString("hex")}`; }
 
+const SINGLE_USE_SEPARATOR = "#use-";
+const MAX_SINGLE_USE_PREFIX = 200;
+
 function createIntent(input: Omit<AuthorizeCommandInput, "idempotencyKey">, action: ActionClass): Intent {
     return {
         agentId: input.agentId,
@@ -130,7 +133,8 @@ export function authorizeCommand(input: AuthorizeCommandInput): AuthorizationVie
         || !["Bash", "PowerShell"].includes(input.toolName)
         || typeof input.command !== "string" || input.command.length < 1 || input.command.length > 4096
         || typeof input.cwd !== "string" || input.cwd.length < 1 || input.cwd.length > 1024
-        || typeof input.idempotencyKey !== "string" || input.idempotencyKey.length < 1 || input.idempotencyKey.length > 256) {
+        || typeof input.idempotencyKey !== "string" || input.idempotencyKey.length < 1 || input.idempotencyKey.length > 256
+        || input.idempotencyKey.includes(SINGLE_USE_SEPARATOR)) {
         throw new RuntimeError("INVALID_REQUEST", "Invalid terminal authorization fields.");
     }
     const action = classifyCommand(input.command);
@@ -145,39 +149,126 @@ export function authorizeCommand(input: AuthorizeCommandInput): AuthorizationVie
                 if (!isAuthorizationTombstone(existing) && isExpired(existing)) expire(existing);
                 return existing;
             }
+            return decideNew(records, input, intent, payloadHash, action);
+        });
+        return view(record);
+    });
+}
 
-            for (const authorization of records) {
-                if (!isAuthorizationTombstone(authorization) && isExpired(authorization, Date.now())) expire(authorization);
+function decideNew(records: StoredAuthorization[], input: AuthorizeCommandInput, intent: Intent, payloadHash: string, action: ActionClass): AuthorizationRecord {
+    for (const authorization of records) {
+        if (!isAuthorizationTombstone(authorization) && isExpired(authorization, Date.now())) expire(authorization);
+    }
+
+    const nowMs = Date.now();
+    let verdict: Verdict = "RED";
+    let rule = "mandate-unavailable";
+    let timeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS;
+    let mandate;
+    try {
+        mandate = loadCurrentMandate();
+        timeoutMs = approvalTimeoutMs(mandate);
+        const currentRate = mandate.rateLimitPerSecond ?? DEFAULT_RATE_LIMIT_PER_SECOND;
+        const recent = countRecentAuthorizations(nowMs - 1_000, nowMs) + countRecentRequests(nowMs - 1_000, nowMs);
+        if (recent >= currentRate) {
+            rule = "rateLimit.exceeded";
+        } else {
+            const currentPending = listPendingRequests().length + countPendingAuthorizations(records, nowMs);
+            if (currentPending >= (mandate.maxPendingRequests ?? DEFAULT_MAX_PENDING_REQUESTS)) {
+                rule = "pending.limitReached";
+            } else {
+                const explanation = explainEvaluate(mandate, intent, new Date());
+                verdict = explanation.verdict;
+                rule = explanation.rule ?? "unknown";
             }
+        }
+    } catch {
+        verdict = "RED";
+        rule = "mandate-unavailable";
+    }
+    const next = terminalRecord(input, intent, payloadHash, action, verdict, rule, timeoutMs);
+    records.push(next);
+    return next;
+}
 
-            const nowMs = Date.now();
-            let verdict: Verdict = "RED";
-            let rule = "mandate-unavailable";
-            let timeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS;
-            let mandate;
-            try {
-                mandate = loadCurrentMandate();
-                timeoutMs = approvalTimeoutMs(mandate);
-                const currentRate = mandate.rateLimitPerSecond ?? DEFAULT_RATE_LIMIT_PER_SECOND;
-                const recent = countRecentAuthorizations(nowMs - 1_000, nowMs) + countRecentRequests(nowMs - 1_000, nowMs);
-                if (recent >= currentRate) {
-                    rule = "rateLimit.exceeded";
-                } else {
-                    const currentPending = listPendingRequests().length + countPendingAuthorizations(records, nowMs);
-                    if (currentPending >= (mandate.maxPendingRequests ?? DEFAULT_MAX_PENDING_REQUESTS)) {
-                        rule = "pending.limitReached";
-                    } else {
-                        const explanation = explainEvaluate(mandate, intent, new Date());
-                        verdict = explanation.verdict;
-                        rule = explanation.rule ?? "unknown";
+export interface AuthorizeCommandOnceInput extends Omit<AuthorizeCommandInput, "idempotencyKey"> {
+    keyPrefix: string;
+}
+
+function consume(record: AuthorizationRecord): void {
+    const now = new Date().toISOString();
+    record.status = "CONSUMED";
+    record.updatedAt = now;
+    record.transitions.push({ from: "AUTHORIZED", to: "CONSUMED", actor: "runtime", at: now, reason: "authorization delivered once to the agent hook" });
+}
+
+function isUnexpired(record: AuthorizationRecord, now = Date.now()): boolean {
+    if (record.expiresAt === null) return true;
+    const expiresAt = Date.parse(record.expiresAt);
+    return Number.isFinite(expiresAt) && now < expiresAt;
+}
+
+/**
+ * Single-use mode for hooks without a per-call id: the same keyPrefix may be retried.
+ * A matching, unexpired AUTHORIZED decision may be claimed across prefixes once; PENDING
+ * generations stay attached to their prefix, and terminal generations are re-evaluated.
+ * Returned status CONSUMED with verdict GREEN means this call received the authorization.
+ */
+export function authorizeCommandOnce(input: AuthorizeCommandOnceInput): AuthorizationView {
+    if (!input || typeof input.keyPrefix !== "string" || input.keyPrefix.length < 1
+        || input.keyPrefix.length > MAX_SINGLE_USE_PREFIX || input.keyPrefix.includes(SINGLE_USE_SEPARATOR)) {
+        throw new RuntimeError("INVALID_REQUEST", "Invalid single-use authorization key.");
+    }
+    const generationKey = (generation: number) => `${input.keyPrefix}${SINGLE_USE_SEPARATOR}${generation}`;
+    if (typeof input.agentId !== "string" || input.agentId.length < 1 || input.agentId.length > 128
+        || !["Bash", "PowerShell"].includes(input.toolName)
+        || typeof input.command !== "string" || input.command.length < 1 || input.command.length > 4096
+        || typeof input.cwd !== "string" || input.cwd.length < 1 || input.cwd.length > 1024) {
+        throw new RuntimeError("INVALID_REQUEST", "Invalid terminal authorization fields.");
+    }
+    const action = classifyCommand(input.command);
+    const intent = createIntent(input, action);
+    const payloadHash = hashPayload(intent);
+    const generationPattern = new RegExp(`^${input.keyPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${SINGLE_USE_SEPARATOR}([1-9][0-9]{0,8})$`);
+
+    return withAdmissionLock(() => {
+        const record = mutateAuthorizations((records) => {
+            let latest: StoredAuthorization | undefined;
+            let generation = 0;
+            for (const item of records) {
+                const match = generationPattern.exec(item.idempotencyKey);
+                if (match && Number(match[1]) > generation) {
+                    generation = Number(match[1]);
+                    latest = item;
+                }
+            }
+            if (latest) {
+                if (latest.payloadHash !== payloadHash) throw new RuntimeError("IDEMPOTENCY_KEY_REUSED", "idempotency_key was already used with a different command.", latest.requestId);
+                if (!isAuthorizationTombstone(latest)) {
+                    if (isExpired(latest)) expire(latest);
+                    if (latest.status === "PENDING") return latest;
+                    if (latest.status === "AUTHORIZED" && isUnexpired(latest)) {
+                        consume(latest);
+                        return latest;
                     }
                 }
-            } catch {
-                verdict = "RED";
-                rule = "mandate-unavailable";
             }
-            const next = terminalRecord(input, intent, payloadHash, action, verdict, rule, timeoutMs);
-            records.push(next);
+            const singleUseKey = new RegExp(`${SINGLE_USE_SEPARATOR}[1-9][0-9]{0,8}$`);
+            const reusable = records.find((item): item is AuthorizationRecord =>
+                !isAuthorizationTombstone(item)
+                && singleUseKey.test(item.idempotencyKey)
+                && item.status === "AUTHORIZED"
+                && item.verdict === "GREEN"
+                && item.agentId === input.agentId
+                && item.toolName === input.toolName
+                && item.payloadHash === payloadHash
+                && isUnexpired(item));
+            if (reusable) {
+                consume(reusable);
+                return reusable;
+            }
+            const next = decideNew(records, { ...input, idempotencyKey: generationKey(generation + 1) }, intent, payloadHash, action);
+            if (next.status === "AUTHORIZED") consume(next);
             return next;
         });
         return view(record);
@@ -270,7 +361,7 @@ export function denyAuthorization(id: string, actor = "user"): AuthorizationView
 export function evaluateTerminalCommand(input: Omit<AuthorizeCommandInput, "idempotencyKey">): { action: ActionClass; verdict: Verdict; rule: string } {
     const action = classifyCommand(input.command);
     try {
-        const explanation = explainEvaluate(loadCurrentMandate(), createIntent({ ...input, idempotencyKey: "preview" }, action), new Date());
+        const explanation = explainEvaluate(loadCurrentMandate(), createIntent(input, action), new Date());
         return { action, verdict: explanation.verdict, rule: explanation.rule ?? "unknown" };
     } catch {
         return { action, verdict: "RED", rule: "mandate-unavailable" };

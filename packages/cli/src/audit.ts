@@ -1,6 +1,12 @@
 // Imprime las últimas líneas del log de auditoría (~/.meruntime/audit.jsonl).
 
-import { readAuditLines } from "../../engine/src/audit.js";
+import { readAuditLines, type AuditEntry } from "../../engine/src/audit.js";
+
+/** "  FROM->TO  actor=X" solo si la entrada tiene from y to; nunca "undefined->undefined". */
+export function formatAuditTransition(entry: Pick<AuditEntry, "from" | "to" | "actor">): string {
+    if (!entry.from || !entry.to) return "";
+    return `  ${entry.from}->${entry.to}${entry.actor ? `  actor=${entry.actor}` : ""}`;
+}
 
 export function runAudit(args: string[]): number {
     let last = 20;
@@ -18,8 +24,7 @@ export function runAudit(args: string[]): number {
         return 0;
     }
     for (const l of lines) {
-        const transition = l.event === "transition" ? `  ${l.from}->${l.to}  actor=${l.actor}` : "";
-        console.log(`${l.at}  ${l.event}  ${l.decision}  id=${l.request_id ?? "-"}${transition}`);
+        console.log(`${l.at}  ${l.event}  ${l.decision}  id=${l.request_id ?? "-"}${formatAuditTransition(l)}`);
     }
     return 0;
 }

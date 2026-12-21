@@ -281,7 +281,37 @@ test("/api/authorize espera YELLOW, consulta estado final GREEN y nunca ejecuta"
     const status = await call("GET", pending.json.status_url);
     assert.equal(status.status, 200);
     assert.equal(status.json.verdict, "GREEN");
-    assert.equal(status.json.status, "AUTHORIZED");
+    assert.equal(adapterCalls, 0);
+    assert.deepEqual(readRequests(), []);
+});
+
+test("/api/authorize single_use entrega cada autorización una sola vez y rota tras consumirla", async () => {
+    writeFileSync(join(dir, "mandate.json"), JSON.stringify({
+        version: "1", userId: "api-authorize", default: "deny", approvalTimeoutMs: 10_000,
+        rules: [{ effect: "allow", action: "read", tool: "terminal.command" }, { effect: "confirm", action: "exec", tool: "terminal.command" }],
+    }), "utf-8");
+    const green = { agent_id: "github-copilot", tool_name: "PowerShell", command: "git status", cwd: dir, idempotency_key: "copilot:s:green", single_use: true };
+    const first = await call("POST", "/api/authorize", { body: green });
+    const second = await call("POST", "/api/authorize", { body: green });
+    assert.equal(first.json.status, "CONSUMED");
+    assert.equal(first.json.verdict, "GREEN");
+    assert.equal(second.json.status, "CONSUMED");
+    assert.notEqual(second.json.request_id, first.json.request_id);
+
+    const yellow = { ...green, command: "npm test", idempotency_key: "copilot:s:yellow" };
+    const pending = await call("POST", "/api/authorize", { body: yellow });
+    assert.equal(pending.status, 202);
+    const retry = await call("POST", "/api/authorize", { body: yellow });
+    assert.equal(retry.json.request_id, pending.json.request_id);
+    assert.equal(retry.json.status, "PENDING");
+    approveAuthorization(pending.json.request_id, "http-api-test");
+    const claimed = await call("POST", "/api/authorize", { body: yellow });
+    assert.equal(claimed.json.request_id, pending.json.request_id);
+    assert.equal(claimed.json.status, "CONSUMED");
+    assert.equal((await call("GET", pending.json.status_url)).json.status, "CONSUMED");
+    const again = await call("POST", "/api/authorize", { body: yellow });
+    assert.equal(again.json.status, "PENDING");
+    assert.notEqual(again.json.request_id, pending.json.request_id);
     assert.equal(adapterCalls, 0);
     assert.deepEqual(readRequests(), []);
 });
@@ -292,6 +322,8 @@ test("/api/authorize falla con 4xx sin veredicto para autenticación, esquema y 
     assertRejectedWithoutExecution(await call("POST", "/api/authorize", { body: { ...body, unexpected: true } }), "unexpected authorize field");
     assertRejectedWithoutExecution(await call("POST", "/api/authorize", { body: { ...body, tool_name: "Read" } }), "unsupported authorize tool");
     assertRejectedWithoutExecution(await call("POST", "/api/authorize", { body: { ...body, idempotency_key: undefined } }), "missing authorize idempotency key");
+    assertRejectedWithoutExecution(await call("POST", "/api/authorize", { body: { ...body, single_use: "yes" } }), "non-boolean single_use");
+    assertRejectedWithoutExecution(await call("POST", "/api/authorize", { body: { ...body, idempotency_key: "x#use-1" } }), "reserved single-use key");
     const unknown = await call("GET", "/api/authorizations/mr_000000000000");
     assert.equal(unknown.status, 404);
     assert.equal(Object.hasOwn(unknown.json ?? {}, "verdict"), false);

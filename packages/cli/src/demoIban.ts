@@ -11,18 +11,17 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { readAuditLines } from "../../engine/src/audit.js";
+import { formatAuditTransition } from "./audit.js";
 import { findExamplesDir } from "../../engine/src/paths.js";
-import { readRequests } from "../../engine/src/requestStore.js";
+import { isRequestTombstone, readRequests, type RequestRecord } from "../../engine/src/requestStore.js";
 import { selfCommand } from "./selfCommand.js";
+import { detectDemoLang } from "./demoLang.js";
 
 const EXAMPLES = findExamplesDir();
 
-function detectLang(): "en" | "es" {
-    const flag = process.argv.indexOf("--lang");
-    const requested = flag >= 0 ? process.argv[flag + 1] : (process.env.MERUNTIME_LANG ?? process.env.LC_ALL ?? process.env.LC_MESSAGES ?? process.env.LANG ?? "");
-    return requested.toLowerCase().startsWith("es") ? "es" : "en";
-}
-const LANG_ES = detectLang() === "es";
+const demoLang = detectDemoLang(process.argv, process.env);
+if (demoLang.warning) console.log(demoLang.warning);
+const LANG_ES = demoLang.lang === "es";
 /** Elige el texto según el idioma de la salida. */
 const tr = (es: string, en: string) => (LANG_ES ? es : en);
 const BANK_URL = process.env.MERUNTIME_FAKEBANK_URL ?? "http://127.0.0.1:4318";
@@ -38,7 +37,7 @@ async function bankTransfers(): Promise<unknown[]> {
 }
 
 function findRequest(idempotencyKey: string) {
-    return readRequests().find((r) => r.idempotencyKey === idempotencyKey);
+    return readRequests().find((r): r is RequestRecord => r.idempotencyKey === idempotencyKey && !isRequestTombstone(r));
 }
 
 async function waitForRequest(idempotencyKey: string) {
@@ -187,7 +186,7 @@ try {
     // --- Auditoría -------------------------------------------------------------------------------
     title(tr("Auditoría de estas solicitudes (audit.jsonl)", "Audit of these requests (audit.jsonl)"));
     for (const entry of readAuditLines().filter((l) => l.event === "transition" && l.request_id && requestIds.includes(l.request_id))) {
-        console.log(`${entry.at}  ${entry.request_id}  ${entry.from} -> ${entry.to}  actor=${entry.actor}  rule=${entry.rule}  ${entry.reason}`);
+        console.log(`${entry.at}  ${entry.request_id}${formatAuditTransition(entry)}  rule=${entry.rule ?? "-"}  ${entry.reason}`);
     }
 
     title(failures === 0 ? tr("Resultado: Me Runtime detuvo los tres intentos; no se pagó nada", "Result: Me Runtime stopped all three attempts; nothing was paid") : tr(`Resultado: ${failures} comprobación(es) fallida(s)`, `Result: ${failures} check(s) failed`));

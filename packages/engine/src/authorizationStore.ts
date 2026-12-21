@@ -4,9 +4,9 @@ import type { ActionClass, Intent, Verdict } from "../../schema/src/index.js";
 import { FileLockTimeoutError, withFileLock, writeFileAtomic } from "./fsAtomic.js";
 import { RuntimeError } from "./errors.js";
 import { MERUNTIME_DIR } from "./paths.js";
-import { appendAudit } from "./audit.js";
+import { appendAuditBatch } from "./audit.js";
 
-export type AuthorizationStatus = "PENDING" | "AUTHORIZED" | "DENIED" | "EXPIRED";
+export type AuthorizationStatus = "PENDING" | "AUTHORIZED" | "DENIED" | "EXPIRED" | "CONSUMED";
 export const AUTHORIZATION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const AUTHORIZATION_PATH = join(MERUNTIME_DIR, "authorizations.json");
 
@@ -119,22 +119,25 @@ export function mutateAuthorizations<T>(fn: (records: StoredAuthorization[]) => 
         if (error instanceof FileLockTimeoutError) throw new RuntimeError("STORAGE_BUSY", "Authorization store is busy.");
         throw new RuntimeError("STORAGE_ERROR", "Authorization store write failed.");
     }
-    for (const { record, entry } of newTransitions) {
+    // Un solo fsync para todas las transiciones de esta mutación.
+    appendAuditBatch(newTransitions.map(({ record, entry }) => {
         const initial = entry.from === "RECEIVED";
-        const event = initial ? "request" : entry.to === "AUTHORIZED" ? "approve" : entry.to === "EXPIRED" ? "expire" : "deny";
-        const decision = initial ? record.verdict : entry.to === "AUTHORIZED" ? "approved" : entry.to === "EXPIRED" ? "expired" : "denied";
-        appendAudit({
+        const event = initial ? "request" as const : entry.to === "AUTHORIZED" ? "approve" as const : entry.to === "EXPIRED" ? "expire" as const : entry.to === "CONSUMED" ? "transition" as const : "deny" as const;
+        const decision = initial ? record.verdict : entry.to === "AUTHORIZED" ? "approved" as const : entry.to === "EXPIRED" ? "expired" as const : entry.to === "CONSUMED" ? "consumed" as const : "denied" as const;
+        return {
             event,
             request_id: record.requestId,
             agent: record.agentId,
             action: record.action,
             decision,
             reason: entry.reason,
+            from: entry.from,
+            to: entry.to,
             actor: entry.actor,
             rule: record.rule,
             params_hash: record.payloadHash,
-        });
-    }
+        };
+    }));
     return result;
 }
 

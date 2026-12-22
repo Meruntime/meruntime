@@ -1,5 +1,7 @@
 # Me Runtime
 
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/meruntime/meruntime)
+
 > Source available under FSL-1.1-MIT (Functional Source License). Each version also becomes available under MIT two years after its release. See [LICENSE](./LICENSE).
 
 > Español: [README.es.md](./README.es.md)

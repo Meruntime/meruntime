@@ -1,6 +1,6 @@
 # Me Runtime
 
-[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/meruntime/meruntime)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/meruntime/meruntime) [![Me Runtime MCP server](https://glama.ai/mcp/servers/Meruntime/meruntime/badges/score.svg)](https://glama.ai/mcp/servers/Meruntime/meruntime)
 
 > Source available under FSL-1.1-MIT (Functional Source License). Each version also becomes available under MIT two years after its release. See [LICENSE](./LICENSE).
 
